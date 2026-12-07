@@ -92,6 +92,16 @@ fn put_on_dll_path(dir: &Path) -> Result<(), Am72Error> {
     Ok(())
 }
 
+/// Bind to the engine we just unpacked, keeping the loader's own message in the
+/// log-only detail so a failure on a real machine can be diagnosed from it.
+fn engine(dll: &Path) -> Result<Pdfium, Am72Error> {
+    let bindings = Pdfium::bind_to_library(dll).map_err(|error| {
+        Am72Error::error(Code::RuntimeUnavailable)
+            .with_detail(format!("bind {}: {error}", dll.display()))
+    })?;
+    Ok(Pdfium::new(bindings))
+}
+
 /// One page, as the window needs it.
 #[derive(Debug, Clone)]
 pub struct RenderedPage {
@@ -108,13 +118,11 @@ pub fn render_page(
     target_width: u32,
 ) -> Result<RenderedPage, Am72Error> {
     let dll = ensure_pdfium()?;
-    let bindings =
-        Pdfium::bind_to_library(&dll).map_err(|_| Am72Error::error(Code::RuntimeUnavailable))?;
-    let pdfium = Pdfium::new(bindings);
+    let pdfium = engine(&dll)?;
 
-    let document = pdfium
-        .load_pdf_from_byte_vec(pdf.to_vec(), None)
-        .map_err(|_| Am72Error::error(Code::PackageDamaged))?;
+    let document = pdfium.load_pdf_from_byte_vec(pdf.to_vec(), None).map_err(|error| {
+        Am72Error::error(Code::PackageDamaged).with_detail(format!("pdfium: {error}"))
+    })?;
     let index = i32::try_from(page_index).map_err(|_| Am72Error::error(Code::PackageDamaged))?;
     let page = document.pages().get(index).map_err(|_| Am72Error::error(Code::PackageDamaged))?;
 
@@ -134,12 +142,10 @@ pub fn render_page(
 /// How many pages the document has.
 pub fn page_count(pdf: &[u8]) -> Result<usize, Am72Error> {
     let dll = ensure_pdfium()?;
-    let bindings =
-        Pdfium::bind_to_library(&dll).map_err(|_| Am72Error::error(Code::RuntimeUnavailable))?;
-    let pdfium = Pdfium::new(bindings);
-    let document = pdfium
-        .load_pdf_from_byte_vec(pdf.to_vec(), None)
-        .map_err(|_| Am72Error::error(Code::PackageDamaged))?;
+    let pdfium = engine(&dll)?;
+    let document = pdfium.load_pdf_from_byte_vec(pdf.to_vec(), None).map_err(|error| {
+        Am72Error::error(Code::PackageDamaged).with_detail(format!("pdfium: {error}"))
+    })?;
     Ok(document.pages().len() as usize)
 }
 
@@ -191,9 +197,14 @@ mod tests {
     #[test]
     fn a_real_pdf_page_renders_from_memory() -> Result<(), Box<dyn std::error::Error>> {
         let pdf = tiny_pdf();
-        assert_eq!(page_count(&pdf)?, 1);
+        let count = page_count(&pdf).map_err(|error| {
+            format!("page_count failed: {:?} detail={:?}", error.code(), error.detail())
+        })?;
+        assert_eq!(count, 1);
 
-        let page = render_page(&pdf, 0, 200)?;
+        let page = render_page(&pdf, 0, 200).map_err(|error| {
+            format!("render failed: {:?} detail={:?}", error.code(), error.detail())
+        })?;
         assert!(page.width > 0 && page.height > 0);
         assert_eq!(page.rgba.len(), (page.width * page.height * 4) as usize);
 
