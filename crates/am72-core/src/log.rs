@@ -60,7 +60,9 @@ pub fn failure(code: Code, detail: &str) {
 
 /// Where the sink is writing, for the diagnostics panel.
 pub fn path() -> Option<PathBuf> {
-    SINK.get().and_then(|l| l.lock().ok()).map(|s| s.path.clone())
+    SINK.get()
+        .and_then(|l| l.lock().ok())
+        .map(|s| s.path.clone())
 }
 
 #[cfg(test)]

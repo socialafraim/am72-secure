@@ -59,9 +59,7 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
         (Key::PlayerCopyMachineId, Lang::Ar) => "نسخ المعرّف",
         (Key::PlayerCopyMachineId, Lang::En) => "Copy Machine ID",
 
-        (Key::PlayerInstruction, Lang::Ar) => {
-            "ابعت المعرّف ده للمالك، وهو هيبعتلك الباسورد."
-        }
+        (Key::PlayerInstruction, Lang::Ar) => "ابعت المعرّف ده للمالك، وهو هيبعتلك الباسورد.",
         (Key::PlayerInstruction, Lang::En) => {
             "Send this ID to the owner; they will send you the password."
         }
