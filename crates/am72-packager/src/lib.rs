@@ -104,7 +104,7 @@ fn nonce_from_hex(hex: &str) -> Result<[u8; NONCE_LEN], Am72Error> {
 
 fn from_hex(hex: &str) -> Result<Vec<u8>, Am72Error> {
     let bytes = hex.as_bytes();
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return Err(damaged("hex field has an odd length"));
     }
     let mut out = Vec::with_capacity(bytes.len() / 2);
