@@ -65,16 +65,21 @@ pub fn path() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error;
+
+    // The workspace lints deny `unwrap`/`expect` even in tests, so the test
+    // reports failures through `?` instead of panicking with a message.
     #[test]
-    fn writes_and_reads_back() {
+    fn writes_and_reads_back() -> Result<(), Box<dyn Error>> {
         let dir = std::env::temp_dir().join("am72-log-test");
         let path = dir.join("t.log");
         let _ = std::fs::remove_file(&path);
-        super::init(&path).expect("init");
+        super::init(&path)?;
         super::info("hello");
         super::failure(super::Code::TokenSignature, "sig mismatch");
-        let body = std::fs::read_to_string(&path).expect("read");
+        let body = std::fs::read_to_string(&path)?;
         assert!(body.contains("INFO\t-\thello"));
         assert!(body.contains("E_TOKEN_SIG\tsig mismatch"));
+        Ok(())
     }
 }
