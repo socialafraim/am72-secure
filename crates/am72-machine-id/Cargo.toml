@@ -9,6 +9,12 @@ repository.workspace = true
 
 [dependencies]
 am72-core = { path = "../am72-core" }
+sha2 = "0.10"
+hex = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [lints]
 workspace = true

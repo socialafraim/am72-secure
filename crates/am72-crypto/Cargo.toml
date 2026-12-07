@@ -9,6 +9,11 @@ repository.workspace = true
 
 [dependencies]
 am72-core = { path = "../am72-core" }
+aes-gcm = "0.10"
+hmac = "0.12"
+sha2 = "0.10"
+subtle = "2.5"
+hex = "0.4"
 
 [lints]
 workspace = true
