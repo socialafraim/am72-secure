@@ -86,6 +86,7 @@ dependencies = [
  "am72-ui",
  "arboard",
  "eframe",
+ "rand 0.8.8",
  "rfd",
 ]
 
@@ -101,6 +102,7 @@ dependencies = [
  "am72-core",
  "hex",
  "hmac",
+ "rand 0.8.8",
  "sha2",
  "subtle",
 ]

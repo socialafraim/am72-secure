@@ -39,6 +39,42 @@ pub const CODE_SIG_HEX_LEN: usize = 24;
 pub const CLOCK_TOLERANCE_SECS: u64 = 300;
 /// AES-256-GCM nonce length in bytes.
 pub const NONCE_LEN: usize = 12;
+/// Domain label for the key that encrypts what a code carries about a student.
+pub const CLAIMS_LABEL: &str = "AM72_CODE_CLAIMS_V1";
+/// Separator between the student label and the play count inside a code.
+const CLAIMS_SEPARATOR: char = '\u{1f}';
+
+/// What a code can carry besides its expiry: who it was minted for and how many
+/// times it may be opened. Empty claims mint exactly the code this build always
+/// minted, so codes already with students keep working.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeClaims {
+    /// The student's name or number, drawn as a watermark while the file plays.
+    pub student: String,
+    /// Opens allowed. Zero means unlimited.
+    pub max_plays: u32,
+}
+
+impl CodeClaims {
+    /// True when the code should be minted in the plain expiry-and-signature form.
+    pub fn is_empty(&self) -> bool {
+        self.student.trim().is_empty() && self.max_plays == 0
+    }
+
+    fn encode(&self) -> String {
+        format!("{}{CLAIMS_SEPARATOR}{}", self.student.trim(), self.max_plays)
+    }
+
+    fn decode(text: &str) -> Result<Self, Am72Error> {
+        let (student, plays) = text.split_once(CLAIMS_SEPARATOR).ok_or_else(|| {
+            Am72Error::error(Code::TokenContent).with_detail("code payload is malformed")
+        })?;
+        let max_plays: u32 = plays.trim().parse().map_err(|_| {
+            Am72Error::error(Code::TokenContent).with_detail("play count is not a number")
+        })?;
+        Ok(Self { student: student.to_string(), max_plays })
+    }
+}
 
 /// How a package is bound to a device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +149,13 @@ pub trait LicenceScheme {
     /// Check a code against this machine, today's date and the package binding.
     fn verify_code(&self, machine_tag: &str, binding: Binding, code: &str)
         -> Result<(), Am72Error>;
+    /// The same check, returning what the code carries about its student.
+    fn claims_of(
+        &self,
+        machine_tag: &str,
+        binding: Binding,
+        code: &str,
+    ) -> Result<CodeClaims, Am72Error>;
 }
 
 /// The owner's master-password scheme: codes are an HMAC over
@@ -143,9 +186,29 @@ impl MasterPasswordScheme {
         machine_tag: &str,
         expiry: &str,
     ) -> Result<String, Am72Error> {
+        self.generate_code_with_claims(binding, machine_tag, expiry, &CodeClaims::default())
+    }
+
+    /// Mint a code that also carries the student it is for and a play limit.
+    ///
+    /// With empty claims this returns exactly the code `generate_code_for`
+    /// returns, so the format stays readable by every build that came before.
+    pub fn generate_code_with_claims(
+        &self,
+        binding: Binding,
+        machine_tag: &str,
+        expiry: &str,
+        claims: &CodeClaims,
+    ) -> Result<String, Am72Error> {
         let expiry_tag = normalise_expiry(expiry)?;
-        let sig = signature_for(&self.auth_secret, &binding.target(machine_tag), &expiry_tag);
-        Ok(format!("{expiry_tag}-{sig}"))
+        let target = binding.target(machine_tag);
+        if claims.is_empty() {
+            let sig = signature_for(&self.auth_secret, &target, &expiry_tag);
+            return Ok(format!("{expiry_tag}-{sig}"));
+        }
+        let blob = encrypt_claims(&self.auth_secret, claims)?;
+        let sig = signature_over(&self.auth_secret, &format!("{target}|{expiry_tag}|{blob}"));
+        Ok(format!("{expiry_tag}-{sig}-{blob}"))
     }
 
     /// Check a code against a fixed date, for tests and for the owner tool.
@@ -156,19 +219,43 @@ impl MasterPasswordScheme {
         code: &str,
         today: u32,
     ) -> Result<(), Am72Error> {
+        self.verify_code_claims_on(machine_tag, binding, code, today).map(|_| ())
+    }
+
+    /// Check a code and return what it carries: the student label and play limit.
+    ///
+    /// A code minted before this format existed verifies exactly as it always
+    /// did and comes back with empty claims, so old codes keep activating new
+    /// packages; they simply carry no student and no play limit.
+    pub fn verify_code_claims_on(
+        &self,
+        machine_tag: &str,
+        binding: Binding,
+        code: &str,
+        today: u32,
+    ) -> Result<CodeClaims, Am72Error> {
         if binding == Binding::ExeOnly {
-            return Ok(());
+            return Ok(CodeClaims::default());
         }
-        let (expiry_tag, provided_sig) = split_code(code)?;
-        check_expiry(&expiry_tag, today)?;
-        let expected_sig =
-            signature_for(&self.auth_secret, &binding.target(machine_tag), &expiry_tag);
-        if bool::from(provided_sig.as_bytes().ct_eq(expected_sig.as_bytes())) {
-            Ok(())
+        let parsed = parse_code(code)?;
+        check_expiry(&parsed.expiry, today)?;
+        let target = binding.target(machine_tag);
+        let expected_sig = if parsed.blob.is_empty() {
+            signature_for(&self.auth_secret, &target, &parsed.expiry)
         } else {
-            Err(Am72Error::error(Code::TokenSignature)
-                .with_detail("code is not valid for this machine"))
+            signature_over(
+                &self.auth_secret,
+                &format!("{target}|{}|{}", parsed.expiry, parsed.blob),
+            )
+        };
+        if !bool::from(parsed.sig.as_bytes().ct_eq(expected_sig.as_bytes())) {
+            return Err(Am72Error::error(Code::TokenSignature)
+                .with_detail("code is not valid for this machine"));
         }
+        if parsed.blob.is_empty() {
+            return Ok(CodeClaims::default());
+        }
+        decrypt_claims(&self.auth_secret, &parsed.blob)
     }
 }
 
@@ -185,6 +272,15 @@ impl LicenceScheme for MasterPasswordScheme {
     ) -> Result<(), Am72Error> {
         self.verify_code_on(machine_tag, binding, code, today_yyyymmdd())
     }
+
+    fn claims_of(
+        &self,
+        machine_tag: &str,
+        binding: Binding,
+        code: &str,
+    ) -> Result<CodeClaims, Am72Error> {
+        self.verify_code_claims_on(machine_tag, binding, code, today_yyyymmdd())
+    }
 }
 
 fn normalise_expiry(expiry: &str) -> Result<String, Am72Error> {
@@ -198,12 +294,66 @@ fn normalise_expiry(expiry: &str) -> Result<String, Am72Error> {
     Ok(trimmed)
 }
 
-fn split_code(code: &str) -> Result<(String, String), Am72Error> {
-    let trimmed = code.trim();
-    let (expiry, sig) = trimmed.split_once('-').ok_or_else(|| {
-        Am72Error::error(Code::TokenSize).with_detail("code is not in EXPIRY-SIG form")
+/// A code split into its three pieces. `blob` is empty for a code that carries
+/// nothing beyond its expiry.
+struct ParsedCode {
+    expiry: String,
+    sig: String,
+    blob: String,
+}
+
+fn parse_code(code: &str) -> Result<ParsedCode, Am72Error> {
+    let parts: Vec<&str> = code.trim().split('-').collect();
+    // expiry, then the signature in six groups of four; anything after that is
+    // what the code carries about the student.
+    if parts.len() < 7 || parts[..7].iter().any(|part| part.is_empty()) {
+        return Err(Am72Error::error(Code::TokenSize).with_detail("code is not in EXPIRY-SIG form"));
+    }
+    Ok(ParsedCode {
+        expiry: parts[0].to_uppercase(),
+        sig: parts[1..7].join("-").to_uppercase(),
+        blob: parts[7..].join("").to_uppercase(),
+    })
+}
+
+fn claims_key(auth_secret: &[u8; 32]) -> [u8; 32] {
+    hmac_bytes(auth_secret, CLAIMS_LABEL.as_bytes())
+}
+
+fn encrypt_claims(auth_secret: &[u8; 32], claims: &CodeClaims) -> Result<String, Am72Error> {
+    use rand::RngCore;
+    let key = claims_key(auth_secret);
+    let mut nonce = [0u8; NONCE_LEN];
+    rand::thread_rng().fill_bytes(&mut nonce);
+    let cipher = Aes256Gcm::new_from_slice(&key)
+        .map_err(|_| Am72Error::error(Code::TokenContent).with_detail("claims key rejected"))?;
+    let ciphertext =
+        cipher.encrypt(Nonce::from_slice(&nonce), claims.encode().as_bytes()).map_err(|_| {
+            Am72Error::error(Code::TokenContent).with_detail("claims could not be encrypted")
+        })?;
+    let mut blob = Vec::with_capacity(NONCE_LEN + ciphertext.len());
+    blob.extend_from_slice(&nonce);
+    blob.extend_from_slice(&ciphertext);
+    Ok(hex::encode_upper(blob))
+}
+
+fn decrypt_claims(auth_secret: &[u8; 32], blob_hex: &str) -> Result<CodeClaims, Am72Error> {
+    let raw = hex::decode(blob_hex.trim())
+        .map_err(|_| Am72Error::error(Code::TokenContent).with_detail("code payload is not hex"))?;
+    if raw.len() <= NONCE_LEN {
+        return Err(Am72Error::error(Code::TokenContent).with_detail("code payload is too short"));
+    }
+    let (nonce, ciphertext) = raw.split_at(NONCE_LEN);
+    let key = claims_key(auth_secret);
+    let cipher = Aes256Gcm::new_from_slice(&key)
+        .map_err(|_| Am72Error::error(Code::TokenContent).with_detail("claims key rejected"))?;
+    let plaintext = cipher.decrypt(Nonce::from_slice(nonce), ciphertext).map_err(|_| {
+        Am72Error::error(Code::TokenSignature).with_detail("code payload does not belong here")
     })?;
-    Ok((expiry.to_uppercase(), sig.to_uppercase()))
+    let text = String::from_utf8(plaintext).map_err(|_| {
+        Am72Error::error(Code::TokenContent).with_detail("code payload is not text")
+    })?;
+    CodeClaims::decode(&text)
 }
 
 fn check_expiry(expiry_tag: &str, today: u32) -> Result<(), Am72Error> {
@@ -220,8 +370,11 @@ fn check_expiry(expiry_tag: &str, today: u32) -> Result<(), Am72Error> {
 }
 
 fn signature_for(secret: &[u8; 32], target: &str, expiry_tag: &str) -> String {
-    let payload = format!("{target}|{expiry_tag}");
-    let full = hmac_hex(secret, &payload);
+    signature_over(secret, &format!("{target}|{expiry_tag}"))
+}
+
+fn signature_over(secret: &[u8; 32], payload: &str) -> String {
+    let full = hmac_hex(secret, payload);
     let mut sig = String::with_capacity(CODE_SIG_HEX_LEN + 5);
     for (i, chunk) in full.as_bytes()[..CODE_SIG_HEX_LEN].chunks(4).enumerate() {
         if i > 0 {
@@ -347,6 +500,58 @@ mod tests {
     fn any_device_codes_work_everywhere() -> Result<(), Box<dyn std::error::Error>> {
         let code = scheme().generate_code_for(Binding::AnyDevice, "ANY", "20261231")?;
         scheme().verify_code_on("HWID-1111-2222-3333-4444", Binding::AnyDevice, &code, 20260101)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_code_can_carry_the_student_and_a_play_limit() -> Result<(), Am72Error> {
+        let scheme = MasterPasswordScheme::from_master_password("master-password");
+        let claims = CodeClaims { student: "أحمد 1234".to_string(), max_plays: 3 };
+        let code = scheme.generate_code_with_claims(
+            Binding::Device,
+            "HWID-AAAA",
+            "2026-12-31",
+            &claims,
+        )?;
+        let back = scheme.verify_code_claims_on("HWID-AAAA", Binding::Device, &code, 20261201)?;
+        assert_eq!(back, claims, "what the code carries must come back unchanged");
+        // A code carrying claims is still a code: the plain check accepts it.
+        scheme.verify_code_on("HWID-AAAA", Binding::Device, &code, 20261201)?;
+        // The student label is not readable in the code itself.
+        assert!(!code.contains("أحمد"), "the student name must not be in the clear: {code}");
+        Ok(())
+    }
+
+    #[test]
+    fn codes_without_claims_keep_the_old_shape_and_carry_nothing() -> Result<(), Am72Error> {
+        let scheme = MasterPasswordScheme::from_master_password("master-password");
+        let code = scheme.generate_code_for(Binding::Device, "HWID-AAAA", "2026-12-31")?;
+        assert_eq!(code.split('-').count(), 7, "an old code is expiry plus six groups: {code}");
+        let claims = scheme.verify_code_claims_on("HWID-AAAA", Binding::Device, &code, 20261201)?;
+        assert_eq!(claims, CodeClaims::default(), "no student, no play limit");
+        Ok(())
+    }
+
+    #[test]
+    fn a_tampered_student_payload_is_refused() -> Result<(), Am72Error> {
+        let scheme = MasterPasswordScheme::from_master_password("master-password");
+        let claims = CodeClaims { student: "student-one".to_string(), max_plays: 1 };
+        let code = scheme.generate_code_with_claims(
+            Binding::Device,
+            "HWID-AAAA",
+            "2026-12-31",
+            &claims,
+        )?;
+        let mut parts: Vec<String> = code.split('-').map(str::to_string).collect();
+        let last = parts.len() - 1;
+        let mut blob = parts[last].clone().into_bytes();
+        let tail = blob.len() - 2;
+        blob[tail] = if blob[tail] == b'A' { b'B' } else { b'A' };
+        parts[last] = String::from_utf8(blob).unwrap_or_default();
+        let broken = parts.join("-");
+        assert!(scheme
+            .verify_code_claims_on("HWID-AAAA", Binding::Device, &broken, 20261201)
+            .is_err());
         Ok(())
     }
 

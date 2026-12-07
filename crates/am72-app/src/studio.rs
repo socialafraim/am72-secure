@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use am72_core::{Am72Error, Code};
-use am72_crypto::{Binding, MasterPasswordScheme};
+use am72_crypto::{Binding, CodeClaims, MasterPasswordScheme};
 use am72_packager::{build_package, PackageRequest};
 use eframe::egui;
 
@@ -30,6 +30,7 @@ pub fn run() -> eframe::Result<()> {
 enum Tab {
     Protect,
     Restore,
+    Code,
 }
 
 struct Studio {
@@ -43,6 +44,11 @@ struct Studio {
     recipient_tag: String,
     machine_tag: String,
     code: String,
+    code_key: String,
+    student: String,
+    max_plays: String,
+    batch_paths: Vec<PathBuf>,
+    delete_originals: bool,
     show_password: bool,
     tab: Tab,
     restore_path: String,
@@ -70,6 +76,11 @@ impl Studio {
             recipient_tag: String::new(),
             machine_tag,
             code: String::new(),
+            code_key: String::new(),
+            student: String::new(),
+            max_plays: String::new(),
+            batch_paths: Vec::new(),
+            delete_originals: false,
             show_password: false,
             tab: Tab::Protect,
             restore_path: String::new(),
@@ -96,30 +107,61 @@ impl Studio {
             Ok(written) => {
                 self.output_path = written.to_string_lossy().to_string();
                 let size = std::fs::metadata(&written).map(|meta| meta.len()).unwrap_or(0);
-                self.ok(&format!("Protected file written: {} ({size} bytes)", written.display()));
+                let mut message =
+                    format!("Protected file written: {} ({size} bytes)", written.display());
+                if self.delete_originals && content_path != written {
+                    match std::fs::remove_file(&content_path) {
+                        Ok(()) => message.push_str(" - original deleted"),
+                        Err(error) => {
+                            message.push_str(&format!(" - could not delete the original: {error}"))
+                        }
+                    }
+                }
+                self.ok(&message);
             }
             Err(message) => self.fail(&message),
         }
     }
 
     fn mint_code(&mut self) {
-        if self.master_password.trim().is_empty() {
-            self.fail("Type the master password first: the code is derived from it.");
+        let key = self.effective_code_key();
+        if key.is_empty() {
+            self.fail("Type the encryption key first: the code is derived from it.");
             return;
         }
+        let plays = match self.max_plays.trim() {
+            "" => 0,
+            text => match text.parse::<u32>() {
+                Ok(plays) => plays,
+                Err(_) => {
+                    self.fail("Max play count must be a whole number, 0 for unlimited.");
+                    return;
+                }
+            },
+        };
         let tag = if self.recipient_tag.trim().is_empty() {
             self.machine_tag.clone()
         } else {
             self.recipient_tag.trim().to_string()
         };
-        let scheme = MasterPasswordScheme::from_master_password(&self.master_password);
-        match scheme.generate_code_for(self.binding, &tag, &self.expiry) {
+        let claims = CodeClaims { student: self.student.trim().to_string(), max_plays: plays };
+        let scheme = MasterPasswordScheme::from_master_password(&key);
+        match scheme.generate_code_with_claims(self.binding, &tag, &self.expiry, &claims) {
             Ok(code) => {
                 self.code = code;
                 self.ok("Code minted. Send it to the recipient with the protected file.");
             }
             Err(error) => self.fail(&describe(&error)),
         }
+    }
+
+    /// The key the code tab works with: its own field, filled from the protect
+    /// tab until the owner types something else.
+    fn effective_code_key(&mut self) -> String {
+        if self.code_key.trim().is_empty() {
+            self.code_key = self.master_password.clone();
+        }
+        self.code_key.trim().to_string()
     }
 
     fn fail(&mut self, message: &str) {
@@ -143,12 +185,14 @@ impl eframe::App for Studio {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.tab, Tab::Protect, "Protect a file");
                 ui.selectable_value(&mut self.tab, Tab::Restore, "Restore a file");
+                ui.selectable_value(&mut self.tab, Tab::Code, "Activation code");
             });
             ui.separator();
 
             match self.tab {
                 Tab::Protect => self.protect_ui(ui),
                 Tab::Restore => self.restore_ui(ui),
+                Tab::Code => self.code_ui(ui),
             }
 
             ui.add_space(8.0);
@@ -183,29 +227,88 @@ impl Studio {
                         self.output_path.clear();
                     }
                 }
-                if ui.button("Choose several files (batch)").clicked() {
-                    self.protect_batch();
+                if ui.button("Add files to the batch").clicked() {
+                    if let Some(paths) = rfd::FileDialog::new().pick_files() {
+                        for path in paths {
+                            if !self.batch_paths.contains(&path) {
+                                self.batch_paths.push(path);
+                            }
+                        }
+                    }
+                }
+                if !self.batch_paths.is_empty() && ui.button("Clear the batch").clicked() {
+                    self.batch_paths.clear();
                 }
             });
             field(
                 ui, "Write to", &mut self.output_path,
                 "empty: <file>_protected.exe next to the original",
             );
+            if !self.batch_paths.is_empty() {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(format!("Batch: {} files", self.batch_paths.len()))
+                        .strong(),
+                );
+                let mut remove = None;
+                egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                    egui::Grid::new("batch-files").num_columns(3).striped(true).show(ui, |ui| {
+                        ui.label(egui::RichText::new("File").strong());
+                        ui.label(egui::RichText::new("Size").strong());
+                        ui.label("");
+                        ui.end_row();
+                        for (index, path) in self.batch_paths.iter().enumerate() {
+                            let name = path
+                                .file_name()
+                                .map(|name| name.to_string_lossy().to_string())
+                                .unwrap_or_else(|| path.to_string_lossy().to_string());
+                            ui.label(am72_i18n::visual(&name, am72_i18n::Direction::Rtl));
+                            let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+                            ui.label(human_size(size));
+                            if ui.button("Remove").clicked() {
+                                remove = Some(index);
+                            }
+                            ui.end_row();
+                        }
+                    });
+                });
+                if let Some(index) = remove {
+                    self.batch_paths.remove(index);
+                }
+                if ui
+                    .add_sized(
+                        [ui.available_width(), 32.0],
+                        egui::Button::new(format!("ENCRYPT ALL ({})", self.batch_paths.len())),
+                    )
+                    .clicked()
+                {
+                    self.protect_batch();
+                }
+            }
         });
 
         ui.add_space(6.0);
         ui.group(|ui| {
             ui.label(egui::RichText::new("2. Protection").strong());
-            ui.label("Master password");
+            ui.label("Encryption Key (Master Password)");
             ui.horizontal(|ui| {
+                let buttons = 150.0;
                 ui.add_sized(
-                    [ui.available_width() - 90.0, 26.0],
+                    [ui.available_width() - buttons, 26.0],
                     egui::TextEdit::singleline(&mut self.master_password)
                         .password(!self.show_password),
                 );
                 let label = if self.show_password { "Hide" } else { "Show" };
                 if ui.button(label).clicked() {
                     self.show_password = !self.show_password;
+                }
+                if ui.button("Auto").on_hover_text("Generate a strong random key").clicked() {
+                    self.master_password = random_key();
+                    self.show_password = true;
+                    self.code_key.clear();
+                    self.ok(
+                        "New encryption key generated. Save it: without it the files cannot be opened.",
+                    );
                 }
             });
             ui.label("Binding");
@@ -224,6 +327,7 @@ impl Studio {
             field(
                 ui, "Activation prompt", &mut self.prompt_message, "the sentence the student sees",
             );
+            ui.checkbox(&mut self.delete_originals, "Delete original files after encryption");
             ui.add_space(4.0);
             if ui
                 .add_sized([ui.available_width(), 32.0], egui::Button::new("ENCRYPT AND PACKAGE"))
@@ -232,12 +336,40 @@ impl Studio {
                 self.protect();
             }
         });
+    }
 
-        ui.add_space(6.0);
+    fn code_ui(&mut self, ui: &mut egui::Ui) {
+        if self.code_key.trim().is_empty() {
+            self.code_key = self.master_password.clone();
+        }
+        ui.add_space(4.0);
         ui.group(|ui| {
-            ui.label(egui::RichText::new("3. Activation code").strong());
+            ui.label(egui::RichText::new("Activation code").strong());
+            ui.label(
+                "Mint a code without re-encrypting anything, so a package made earlier can still get codes.",
+            );
+            ui.label("Encryption Key (Master Password)");
+            ui.horizontal(|ui| {
+                let buttons = 90.0;
+                ui.add_sized(
+                    [ui.available_width() - buttons, 26.0],
+                    egui::TextEdit::singleline(&mut self.code_key).password(!self.show_password),
+                );
+                let label = if self.show_password { "Hide" } else { "Show" };
+                if ui.button(label).clicked() {
+                    self.show_password = !self.show_password;
+                }
+            });
             field(ui, "Recipient HWID", &mut self.recipient_tag, "empty: this machine");
+            field(
+                ui,
+                "Student name or number",
+                &mut self.student,
+                "optional: drawn on the screen as a watermark",
+            );
             field(ui, "Expiry", &mut self.expiry, "YYYY-MM-DD, empty = lifetime");
+            field(ui, "Max play count", &mut self.max_plays, "0 or empty = unlimited");
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if ui.add_sized([160.0, 30.0], egui::Button::new("MINT CODE")).clicked() {
                     self.mint_code();
@@ -285,21 +417,36 @@ impl Studio {
     }
 
     fn protect_batch(&mut self) {
-        let Some(paths) = rfd::FileDialog::new().pick_files() else {
+        let paths = self.batch_paths.clone();
+        if paths.is_empty() {
+            self.fail("Add files to the batch first.");
             return;
-        };
+        }
         if self.master_password.trim().is_empty() {
-            self.fail("Type the master password first: every file is protected with it.");
+            self.fail("Type the encryption key first: every file is protected with it.");
             return;
         }
         let (done, first_error) = protect_many(
             &paths, &self.master_password, self.binding, &self.watermark_text, &self.prompt_message,
         );
-        match first_error {
-            None => self.ok(&format!("Protected {done} files, each next to its original.")),
-            Some(message) => {
-                self.fail(&format!("Protected {done} files, then stopped at {message}"))
+        let mut message = match first_error {
+            None => format!("Protected {done} files, each next to its original."),
+            Some(message) => format!("Protected {done} files, then stopped at {message}"),
+        };
+        if self.delete_originals {
+            let mut removed = 0;
+            for path in &paths {
+                if std::fs::remove_file(path).is_ok() {
+                    removed += 1;
+                }
             }
+            message.push_str(&format!(" Originals deleted: {removed} of {}.", paths.len()));
+        }
+        if done == paths.len() {
+            self.batch_paths.clear();
+            self.ok(&message);
+        } else {
+            self.fail(&message);
         }
     }
 
@@ -329,6 +476,31 @@ impl Studio {
             Ok(()) => self.ok(&format!("Restored: {}", original.display())),
             Err(error) => self.fail(&format!("Cannot write the restored file: {error}")),
         }
+    }
+}
+
+/// A fresh 32-character key from the system's random source: 190 bits of
+/// entropy, so guessing it is not a thing that happens.
+fn random_key() -> String {
+    use rand::Rng;
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    let mut rng = rand::thread_rng();
+    (0..32).map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char).collect()
+}
+
+/// Bytes as a size a person reads at a glance.
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
     }
 }
 

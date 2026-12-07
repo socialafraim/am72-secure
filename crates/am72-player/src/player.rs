@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use am72_crypto::{Binding, LicenceScheme, MasterPasswordScheme};
+use am72_crypto::{Binding, CodeClaims, MasterPasswordScheme};
 use am72_package::Metadata;
 use am72_packager::{open_package, package_secrets, PackageSecrets};
 use am72_state::{FileStore, RegistryStore, StateStore};
@@ -44,6 +44,7 @@ struct Player {
     machine_tag: String,
     problem: Option<String>,
     code_input: String,
+    claims: CodeClaims,
     error: String,
     unlocked: bool,
     opened: Option<Opened>,
@@ -101,6 +102,7 @@ impl Player {
             machine_tag,
             problem: None,
             code_input: String::new(),
+            claims: CodeClaims::default(),
             error: String::new(),
             unlocked: false,
             opened: None,
@@ -130,6 +132,7 @@ impl Player {
             machine_tag,
             problem: Some(message),
             code_input: String::new(),
+            claims: CodeClaims::default(),
             error: String::new(),
             unlocked: false,
             opened: None,
@@ -169,14 +172,34 @@ impl Player {
             }
         };
         let scheme = MasterPasswordScheme::from_auth_secret(secrets.auth);
-        if let Err(error) = scheme.verify_code(&self.machine_tag, binding, &self.code_input) {
-            self.error = match error.code() {
-                am72_core::Code::TokenExpired => "This activation code has expired.".to_string(),
-                _ => "That code is not valid for this machine.".to_string(),
-            };
+        let claims = match scheme.verify_code_claims_on(
+            &self.machine_tag,
+            binding,
+            &self.code_input,
+            am72_crypto::today_yyyymmdd(),
+        ) {
+            Ok(claims) => claims,
+            Err(error) => {
+                self.error = match error.code() {
+                    am72_core::Code::TokenExpired => {
+                        "This activation code has expired.".to_string()
+                    }
+                    _ => "That code is not valid for this machine.".to_string(),
+                };
+                return;
+            }
+        };
+
+        // A code can say how many times it may be opened. The count lives beside
+        // the runtime, not inside the package, because the same code can be used
+        // on a package the owner made earlier.
+        if crate::plays::register_play(&self.code_input, claims.max_plays).is_err() {
+            self.error =
+                format!("This code has been used all {} times it was given.", claims.max_plays);
             return;
         }
 
+        self.claims = claims;
         self.save_cached_code();
         self.unlock(ctx);
     }
@@ -419,9 +442,18 @@ impl Player {
             .filter(|metadata| metadata.watermark_enabled)
             .map(|metadata| metadata.watermark_text.clone())
             .unwrap_or_default();
-        if text.is_empty() {
+        // The student's own label rides along, so a screen recording shows whose
+        // code was used even when the general watermark is empty.
+        let student = self.claims.student.trim().to_string();
+        if text.is_empty() && student.is_empty() {
             return;
         }
+        let text = match (text.is_empty(), student.is_empty()) {
+            (false, false) => format!("{text}  -  {student}"),
+            (false, true) => text,
+            (true, false) => student,
+            (true, true) => String::new(),
+        };
         let rect = ui.max_rect();
         let position = self.watermark_at;
         ui.painter().text(

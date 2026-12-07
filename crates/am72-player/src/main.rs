@@ -7,6 +7,8 @@
 
 #[cfg(windows)]
 mod player;
+#[cfg(windows)]
+mod plays;
 
 #[cfg(windows)]
 fn main() -> eframe::Result<()> {

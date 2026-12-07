@@ -32,3 +32,13 @@ Where each part of the owner's blueprint lives in this repository, and its state
    misread. Everything else in the footer and the metadata block is as drawn.
 4. **Win32 code is behind `cfg(windows)`** with one scoped `allow(unsafe_code)` per function and a
    SAFETY note, so the rest of the workspace still builds and tests on any host.
+
+## Activation code payload (2026-12-08)
+
+The blueprint's code is `expiry + HMAC(target|expiry)` and carries nothing else.
+The owner asked for a per-student watermark and a max play count inside the code,
+so a code can now carry them: the claims (student label, play limit) are encrypted
+with AES-256-GCM under a key derived from the same auth secret, appended as a
+third field, and the signature covers `target|expiry|blob`. A code minted with no
+claims is byte-identical in shape to the blueprint's, so codes already issued to
+students keep working and simply carry no student and no play limit.

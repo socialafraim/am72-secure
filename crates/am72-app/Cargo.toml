@@ -15,6 +15,7 @@ am72-crypto = { path = "../am72-crypto" }
 am72-package = { path = "../am72-package" }
 am72-packager = { path = "../am72-packager" }
 am72-machine-id = { path = "../am72-machine-id" }
+rand = "0.8"
 
 # The studio is a Windows desktop application; the GUI stack is only pulled in
 # for Windows so the rest of the workspace keeps building anywhere.
