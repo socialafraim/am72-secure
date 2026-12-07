@@ -1,56 +1,73 @@
 # Handoff
 
-## State — 2026-12-07, Phase 1 started
+## State - 2026-12-07, blueprint direction adopted
 
-Phase 0 approved. Phase 1 (Rust foundation) scaffold is in the repository.
+The owner sent his own technical blueprint (Rust edition) and chose Rust after seeing the
+trade-offs. The product shape now follows it: a small native stub player, an owner studio GUI,
+packages that append the encrypted content to the stub, an in-memory HTTP server for video, RAM-only
+document viewing, Win32 capture and process shields, anti-clock-rollback state, `obfstr` and
+constant-time comparison. The licensing scheme is **his**: two secrets derived from one master
+password with HMAC-SHA256, masked inside the package metadata, codes in `EXPIRY-SIG` form. He chose
+that model knowingly, with its limitation stated in writing. See ADR-0010 and ADR-0011.
 
-**Not yet compiled.** The environment that produced this scaffold has no Rust toolchain, so
-`cargo build` / `cargo test` have **not** run and no test result may be reported as passed.
-First action on a Windows machine (or CI): `cargo fmt --all -- --check`, `cargo clippy --workspace
---all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check`. Expect small compile
-fixes on the first run; that is normal for a hand-written scaffold and must not be hidden.
+CI on windows-latest is green at `ab75300`; 52 tests pass. The engine is built and tested; no window
+has been drawn and no real package has been produced yet, so the application does not run today.
+
+A Rust toolchain (stable 1.100.1, rustfmt, clippy, `x86_64-pc-windows-msvc` target) is installed in
+the build environment. Run the whole gate locally before pushing:
+
+```bash
+export PATH=$HOME/.cargo/bin:$PATH
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --locked
+cargo check --target x86_64-pc-windows-msvc --workspace
+```
+
+CI stays the proof: never report a test as passed unless the Windows run shows it.
 
 ## Owner decisions in force
 
 | ID | Decision |
 |---|---|
 | O-1 | GPL-3.0 project licence, static GPL FFmpeg, single executable (ADR-0005) |
-| O-2 | 522-character signed Playback Password, no shared secret in the player |
 | O-4 | No code-signing certificate for now; signing stage kept in the build (ADR-0008) |
 | O-8 | No master-password recovery; forced encrypted backup at setup |
-| O-13 | Fully standalone product: no licensing, Machine ID, token format or keygen shared with the inventory program (ADR-0009) |
+| O-13 | Fully standalone product: nothing shared with the inventory program (ADR-0009) |
+| O-14 | Follow the blueprint exactly, including its crypto; licensing is the master-password scheme (ADR-0011), superseding the 522-character token of O-2 |
 | O-3, O-5, O-6, O-7, O-9, O-10, O-11, O-12 | Follow the recommendations in PHASE0_REPORT.md §6 |
 
 ## What exists
 
-```
-Cargo.toml              workspace, 12 crates, shared version/edition/MSRV/licence
-rust-toolchain.toml     stable, rustfmt + clippy, windows-msvc target
-LICENSE                 GPL-3.0 (full text)
-deny.toml               licence allowlist, openssl banned outside SQLCipher's build
-.github/workflows/ci.yml windows-latest: fmt, clippy -D warnings, test, graph guard, cargo-deny
-crates/am72-core        error codes + redacted Secret + version + minimal log sink (tested by unit tests)
-crates/am72-i18n        ar/en catalogue, direction, the nine player status strings
-crates/am72-*           eight remaining crates scaffolded, entry points return NotImplemented
-crates/am72-app|player  binaries that print the version
-tests/vectors           empty, waiting for RFC 9180 and AM72 golden vectors in Phase 2
-documentation/          the approved Phase 0 set, with the four decisions recorded
-```
+| Crate | State |
+|---|---|
+| `am72-core` | error codes, redacted `Secret`, version, minimal log sink |
+| `am72-i18n` | ar/en catalogue, direction, the nine player status strings |
+| `am72-crypto` | **built**: secret derivation, `EXPIRY-SIG` codes, AES-256-GCM content, XOR key masking, signed clock records, `LicenceScheme` trait |
+| `am72-machine-id` | **built**: `HWID-XXXX-XXXX-XXXX-XXXX` from MachineGuid + volume serial |
+| `am72-package` | **built**: EOF overlay, footer `UDRM_PKG_V2`, metadata block with `format_version` |
+| `am72-packager` | **built**: `build_package` / `open_package`, the end-to-end flow the studio and player share |
+| `am72-state` | **built**: signed anti-clock-rollback watermark in registry and file |
+| `am72-shield` | **built**: `WDA_EXCLUDEFROMCAPTURE` shield and `CreateToolhelp32Snapshot` watcher |
+| `am72-stream` | **built**: loopback HTTP server with `Range`/206 for video from RAM |
+| `am72-token`, `am72-keystore`, `am72-store`, `am72-media`, `am72-ui`, `am72-app`, `am72-player` | scaffolded, entry points return `NotImplemented`; they predate the blueprint direction and need review against it |
 
-## Phase 1 remaining work
+## Next work, in order
 
-1. Compile on Windows and fix what the compiler finds; record the first green run in
-   `handoff/test-results/`.
-2. The RTL gate (T-UI-001…006): four screens (table, form, dialog, wizard) in `am72-ui`,
-   Arabic and English, screenshots at 100/125/150 %. **This decides egui vs Slint** (ADR-0004)
-   and must be done before any real screen is built.
-3. Golden-vector harness: the loader and the failure reporting, with the vectors arriving in
-   Phase 2.
-4. Logging: the minimal sink in `am72-core` is a placeholder; `tracing` arrives with its first
-   real consumer, and the redaction wrapper must exist before any key material is handled.
+1. **Studio GUI (egui)**: pick files, set the master password, watermark text and prompt, choose the
+   binding, call `am72_packager::build_package` with the stub, and mint codes with
+   `generate_code_for`. It is the first window; the RTL gate (T-UI-001..006) applies to it too.
+2. **Stub player**: activation window (paste or import a code), then open the package, run the clock
+   guard and the process watcher, apply the capture shield to the window, and view content from RAM
+   (video through `am72-stream`, PDF and images decoded in memory).
+3. **Watermark overlay** over the viewer, from the package metadata.
+4. **Release template**: build `stub_player.exe` in release mode and use it as the stub the studio
+   appends to; record its size and hash.
+5. Then Phase 2 items that survive the direction change: the golden-vector harness and `tracing`
+   with redaction.
 
 ## Next decision point
 
-End of Phase 1 week 1: report the RTL gate result (pass → continue with egui; fail → switch to
-Slint and record it in ADR-0004). Then Phase 2: crypto and key management with the RFC 9180
-vectors passing.
+Before the first real package is produced: confirm with the owner the exact domain-separation labels
+(AM72's own today, one line to change to the blueprint's `UDRM_*` strings) and whether the studio's
+window design matches what he expects to see.

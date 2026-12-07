@@ -1,0 +1,34 @@
+# BLUEPRINT_MAPPING
+
+Where each part of the owner's blueprint lives in this repository, and its state.
+
+| Blueprint part | Here | State |
+|---|---|---|
+| `core.rs` - `derive_secrets` | `am72-crypto::derive_secrets` | done, tested |
+| `core.rs` - `generate_student_password` / `verify_student_password` | `am72-crypto::MasterPasswordScheme` (`generate_code_for`, `verify_code`) | done, tested |
+| `core.rs` - `check_and_update_clock_integrity` | `am72-state::check_and_advance` + `RegistryStore` + `FileStore` | done, tested |
+| `core.rs` - `xor_mask`, masked secrets | `am72-crypto::xor_mask`, `am72-packager` | done, tested |
+| `core.rs` - `package_protected_executable` | `am72-packager::build_package` + `am72-package::build` | done, tested |
+| `core.rs` - `extract_embedded_package`, `decrypt_in_memory` | `am72-package::parse` + `am72-packager::open_package` | done, tested |
+| `core.rs` - `restore_original_file` | not built yet (studio action, needs the master password check only) | to do |
+| `core.rs` - `get_machine_id` | `am72-machine-id::tag` | done, tested |
+| `shield.rs` - `apply_screen_capture_shield` | `am72-shield::exclude_from_capture` | done |
+| `shield.rs` - `detect_blacklisted_process` | `am72-shield::blocked_process_running` | done |
+| `mem_server.rs` - `start_in_memory_stream` | `am72-stream::serve` | done, tested over real TCP |
+| `studio_gui.rs` | `crates/am72-ui` (to be rebuilt on egui for this direction) | to do |
+| `stub_player.rs` | `crates/am72-player` (to be rebuilt for this direction) | to do |
+| Watermark overlay | `crates/am72-media` | to do |
+| Release profile (`lto`, `panic = "abort"`, `strip`, `opt-level = "z"`) | `Cargo.toml` release profile | to do, with the release template |
+
+## Known differences from the blueprint, and why
+
+1. **Domain-separation labels** are `AM72_AUTH_SECRET_V1` / `AM72_CONTENT_KEY_V1` instead of
+   `UDRM_AUTH_SECRET_V2` / `UDRM_AES256_KEY_V2`, because AM72 is its own product (ADR-0009). One
+   line to change if the owner wants the blueprint's exact bytes.
+2. **Two compile errors in the blueprint were fixed**: `GetVolumeInformationW` is called with five
+   arguments there and takes eight, and `Hmac::new_from_slice` needs `<HmacSha256 as Mac>` or the
+   compiler picks the wrong trait. The logic is unchanged.
+3. **`format_version` added to the package metadata**, so a future layout can be refused instead of
+   misread. Everything else in the footer and the metadata block is as drawn.
+4. **Win32 code is behind `cfg(windows)`** with one scoped `allow(unsafe_code)` per function and a
+   SAFETY note, so the rest of the workspace still builds and tests on any host.
