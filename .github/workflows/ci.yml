@@ -18,10 +18,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-      # --locked returns once Cargo.lock is committed (the scaffold was written
-      # without a Rust toolchain, so no lock file exists yet).
       - name: test
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
       - name: dependency graph (the player must not link the owner keystore)
         shell: bash
         run: |

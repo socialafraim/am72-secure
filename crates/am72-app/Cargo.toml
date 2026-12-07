@@ -9,7 +9,6 @@ repository.workspace = true
 
 [dependencies]
 am72-core = { path = "../am72-core" }
-am72-i18n = { path = "../am72-i18n" }
 
 [[bin]]
 name = "am72-secure"

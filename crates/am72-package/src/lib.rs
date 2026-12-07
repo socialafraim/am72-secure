@@ -102,8 +102,7 @@ pub fn build(stub: &[u8], payload: &[u8], metadata: &Metadata) -> Result<Vec<u8>
     }
     let meta_bytes =
         serde_json::to_vec(metadata).map_err(|_| damaged("metadata is not serialisable"))?;
-    let mut out =
-        Vec::with_capacity(stub.len() + payload.len() + meta_bytes.len() + FOOTER_LEN);
+    let mut out = Vec::with_capacity(stub.len() + payload.len() + meta_bytes.len() + FOOTER_LEN);
     out.extend_from_slice(stub);
     out.extend_from_slice(payload);
     out.extend_from_slice(&meta_bytes);
@@ -125,9 +124,7 @@ pub fn parse(bytes: &[u8]) -> Result<Overlay<'_>, Am72Error> {
     let payload_len = read_u64(&tail[0..8])?;
     let meta_len = read_u64(&tail[8..16])?;
     let body_len = bytes.len() - FOOTER_LEN;
-    let needed = payload_len
-        .checked_add(meta_len)
-        .ok_or_else(|| damaged("lengths overflow"))?;
+    let needed = payload_len.checked_add(meta_len).ok_or_else(|| damaged("lengths overflow"))?;
     if needed > body_len {
         return Err(damaged("package is truncated"));
     }
@@ -138,17 +135,11 @@ pub fn parse(bytes: &[u8]) -> Result<Overlay<'_>, Am72Error> {
     if metadata.format_version != FORMAT_VERSION {
         return Err(damaged("unsupported package format version"));
     }
-    Ok(Overlay {
-        metadata,
-        payload: &bytes[payload_start..meta_start],
-        stub_len: payload_start,
-    })
+    Ok(Overlay { metadata, payload: &bytes[payload_start..meta_start], stub_len: payload_start })
 }
 
 fn read_u64(raw: &[u8]) -> Result<usize, Am72Error> {
-    let array: [u8; 8] = raw
-        .try_into()
-        .map_err(|_| damaged("footer length field is malformed"))?;
+    let array: [u8; 8] = raw.try_into().map_err(|_| damaged("footer length field is malformed"))?;
     usize::try_from(u64::from_le_bytes(array))
         .map_err(|_| damaged("footer length does not fit this platform"))
 }

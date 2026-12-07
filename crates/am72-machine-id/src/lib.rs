@@ -21,13 +21,7 @@ pub fn tag_from_parts(machine_guid: &str, volume_serial: u32) -> String {
     hasher.update(format!("{volume_serial:#010x}").as_bytes());
     let digest = hasher.finalize();
     let hexed = hex::encode_upper(&digest[..8]);
-    format!(
-        "HWID-{}-{}-{}-{}",
-        &hexed[0..4],
-        &hexed[4..8],
-        &hexed[8..12],
-        &hexed[12..16]
-    )
+    format!("HWID-{}-{}-{}-{}", &hexed[0..4], &hexed[4..8], &hexed[8..12], &hexed[12..16])
 }
 
 /// Read this machine's tag.
@@ -46,6 +40,7 @@ pub fn tag() -> Result<String, Am72Error> {
     Err(Am72Error::error(Code::NotImplemented).with_detail("device tag requires Windows"))
 }
 
+#[cfg(windows)]
 fn device_error(detail: &str) -> Am72Error {
     Am72Error::error(Code::TokenDevice).with_detail(detail)
 }
@@ -61,10 +56,7 @@ mod win {
 
         let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
         let key = hklm
-            .open_subkey_with_flags(
-                r"SOFTWARE\Microsoft\Cryptography",
-                KEY_READ | KEY_WOW64_64KEY,
-            )
+            .open_subkey_with_flags(r"SOFTWARE\Microsoft\Cryptography", KEY_READ | KEY_WOW64_64KEY)
             .ok()?;
         key.get_value::<String, _>("MachineGuid").ok()
     }
@@ -111,9 +103,7 @@ mod tests {
         assert_eq!(groups[0], "HWID");
         for group in &groups[1..] {
             assert_eq!(group.len(), 4);
-            assert!(group
-                .chars()
-                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase()));
+            assert!(group.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase()));
         }
     }
 

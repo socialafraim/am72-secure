@@ -93,7 +93,7 @@ fn derive_labeled(master_password: &str, label: &str) -> [u8; 32] {
 /// failure it can report is an empty-key edge case; returning zeros there keeps
 /// the function total without a panic path.
 fn hmac_bytes(key: &[u8], message: &[u8]) -> [u8; 32] {
-    let mut mac = match HmacSha256::new_from_slice(key) {
+    let mut mac = match <HmacSha256 as Mac>::new_from_slice(key) {
         Ok(mac) => mac,
         Err(_) => return [0u8; 32],
     };
@@ -111,7 +111,8 @@ pub trait LicenceScheme {
     /// Mint a code for one machine tag and expiry (`YYYYMMDD`, empty for life).
     fn generate_code(&self, machine_tag: &str, expiry: &str) -> Result<String, Am72Error>;
     /// Check a code against this machine, today's date and the package binding.
-    fn verify_code(&self, machine_tag: &str, binding: Binding, code: &str) -> Result<(), Am72Error>;
+    fn verify_code(&self, machine_tag: &str, binding: Binding, code: &str)
+        -> Result<(), Am72Error>;
 }
 
 /// The owner's master-password scheme: codes are an HMAC over
@@ -134,6 +135,19 @@ impl MasterPasswordScheme {
         Self { auth_secret }
     }
 
+    /// Mint a code for a package's binding: a device-bound package needs this
+    /// machine's tag, any-device and exe-only packages use `ALL_DEVICES`.
+    pub fn generate_code_for(
+        &self,
+        binding: Binding,
+        machine_tag: &str,
+        expiry: &str,
+    ) -> Result<String, Am72Error> {
+        let expiry_tag = normalise_expiry(expiry)?;
+        let sig = signature_for(&self.auth_secret, &binding.target(machine_tag), &expiry_tag);
+        Ok(format!("{expiry_tag}-{sig}"))
+    }
+
     /// Check a code against a fixed date, for tests and for the owner tool.
     pub fn verify_code_on(
         &self,
@@ -147,7 +161,8 @@ impl MasterPasswordScheme {
         }
         let (expiry_tag, provided_sig) = split_code(code)?;
         check_expiry(&expiry_tag, today)?;
-        let expected_sig = signature_for(&self.auth_secret, &binding.target(machine_tag), &expiry_tag);
+        let expected_sig =
+            signature_for(&self.auth_secret, &binding.target(machine_tag), &expiry_tag);
         if bool::from(provided_sig.as_bytes().ct_eq(expected_sig.as_bytes())) {
             Ok(())
         } else {
@@ -159,15 +174,7 @@ impl MasterPasswordScheme {
 
 impl LicenceScheme for MasterPasswordScheme {
     fn generate_code(&self, machine_tag: &str, expiry: &str) -> Result<String, Am72Error> {
-        let expiry_tag = normalise_expiry(expiry)?;
-        let sig = signature_for(&self.auth_secret, &machine_tag.trim().to_uppercase(), &expiry_tag);
-        let grouped = sig
-            .as_bytes()
-            .chunks(4)
-            .map(|c| std::str::from_utf8(c).unwrap_or_default().to_string())
-            .collect::<Vec<String>>()
-            .join("-");
-        Ok(format!("{expiry_tag}-{grouped}"))
+        self.generate_code_for(Binding::Device, machine_tag, expiry)
     }
 
     fn verify_code(
@@ -216,7 +223,7 @@ fn signature_for(secret: &[u8; 32], target: &str, expiry_tag: &str) -> String {
     let payload = format!("{target}|{expiry_tag}");
     let full = hmac_hex(secret, &payload);
     let mut sig = String::with_capacity(CODE_SIG_HEX_LEN + 5);
-    for (i, chunk) in full[..CODE_SIG_HEX_LEN].as_bytes().chunks(4).enumerate() {
+    for (i, chunk) in full.as_bytes()[..CODE_SIG_HEX_LEN].chunks(4).enumerate() {
         if i > 0 {
             sig.push('-');
         }
@@ -284,10 +291,7 @@ pub fn xor_mask(data: &[u8], mask: &[u8]) -> Vec<u8> {
     if mask.is_empty() {
         return data.to_vec();
     }
-    data.iter()
-        .enumerate()
-        .map(|(i, b)| b ^ mask[i % mask.len()])
-        .collect()
+    data.iter().enumerate().map(|(i, b)| b ^ mask[i % mask.len()]).collect()
 }
 
 /// Sign the highest clock value this machine has seen, as `ts|hex`.
@@ -333,14 +337,15 @@ mod tests {
         assert!(code.starts_with("20261231-"));
         assert_eq!(code.len(), 8 + 1 + 24 + 5);
         scheme().verify_code_on(tag, Binding::Device, &code, 20260101)?;
-        let wrong = scheme().verify_code_on("HWID-0000-0000-0000-0000", Binding::Device, &code, 20260101);
+        let wrong =
+            scheme().verify_code_on("HWID-0000-0000-0000-0000", Binding::Device, &code, 20260101);
         assert_eq!(wrong.map_err(|e| e.code()), Err(Code::TokenSignature));
         Ok(())
     }
 
     #[test]
     fn any_device_codes_work_everywhere() -> Result<(), Box<dyn std::error::Error>> {
-        let code = scheme().generate_code("ANY", "20261231")?;
+        let code = scheme().generate_code_for(Binding::AnyDevice, "ANY", "20261231")?;
         scheme().verify_code_on("HWID-1111-2222-3333-4444", Binding::AnyDevice, &code, 20260101)?;
         Ok(())
     }
@@ -415,7 +420,10 @@ mod tests {
             assert_eq!(Binding::parse(binding.as_str())?, binding);
         }
         assert!(Binding::parse("nonsense").is_err());
-        assert_eq!(Binding::Device.target(" hwid-aaaa-bbbb-cccc-dddd "), "HWID-AAAA-BBBB-CCCC-DDDD");
+        assert_eq!(
+            Binding::Device.target(" hwid-aaaa-bbbb-cccc-dddd "),
+            "HWID-AAAA-BBBB-CCCC-DDDD"
+        );
         assert_eq!(Binding::AnyDevice.target("anything"), ALL_DEVICES);
         Ok(())
     }
