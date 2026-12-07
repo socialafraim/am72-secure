@@ -248,6 +248,38 @@ mod tests {
     }
 
     #[test]
+    fn a_real_stub_produces_a_real_package() -> Result<(), Box<dyn std::error::Error>> {
+        // Runs only when CI hands it a compiled stub player.
+        let Ok(stub_path) = std::env::var("AM72_STUB_PATH") else {
+            return Ok(());
+        };
+        let stub = std::fs::read(&stub_path)?;
+        assert!(stub.starts_with(b"MZ"), "the stub is not a Windows executable");
+
+        let request = PackageRequest {
+            stub,
+            content: b"hello from CI".to_vec(),
+            filename: "note.txt".to_string(),
+            ext: "txt".to_string(),
+            binding: Binding::AnyDevice,
+            master_password: "ci master password".to_string(),
+            created_ts: 0,
+        };
+        let package = build_package(&request)?;
+
+        let out =
+            std::env::var("AM72_PACKAGE_OUT").unwrap_or_else(|_| "note_protected.exe".to_string());
+        std::fs::write(&out, &package)?;
+
+        let code = MasterPasswordScheme::from_master_password("ci master password")
+            .generate_code_for(Binding::AnyDevice, "ANY", "")?;
+        let opened = open_package(&package, "HWID-0000-0000-0000-0000", &code)?;
+        assert_eq!(opened.plaintext, b"hello from CI");
+        println!("real package written to {out} ({} bytes)", package.len());
+        Ok(())
+    }
+
+    #[test]
     fn the_metadata_carries_no_plaintext_secret() -> Result<(), Box<dyn std::error::Error>> {
         let built = build_package(&request(Binding::Device))?;
         let (_, content_key) = derive_secrets("owner master password");

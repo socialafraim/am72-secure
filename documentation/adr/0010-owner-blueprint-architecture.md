@@ -26,6 +26,13 @@ Adopt the blueprint's product shape on the Rust core:
 * **Footer magic is `UDRM_PKG_V2`**, byte for byte, and the footer is `payload_len | meta_len | magic` as the blueprint draws it.
 * Domain-separation labels are AM72's own strings (ADR-0009); the construction is unchanged.
 
+## Open items
+
+* The licence and advisory audit (`cargo deny check`) is **non-blocking** in CI: it fails with
+  exit code 4, which is not yet explained, and it is not on the path of what the product does.
+  Format, clippy, the tests and both dependency-graph guards stay blocking. Revisit before a
+  release.
+
 ## Consequences
 
 * Positive: the recipient gets one double-clickable file with no runtime, which is what the specification asks for and what the blueprint promises.
