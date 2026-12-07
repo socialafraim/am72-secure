@@ -18,8 +18,23 @@ jobs:
         run: cargo fmt --all -- --check
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # The failure text goes to the job summary as well as the log: the log
+      # viewer truncates long steps, and a failing test must be readable.
       - name: test
-        run: cargo test --workspace --locked
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --workspace --locked 2>&1 | tee test-output.txt
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            {
+              echo '### cargo test failed'
+              echo '```'
+              tail -80 test-output.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
       - name: dependency graph (the player must not link the owner keystore)
         shell: bash
         run: |

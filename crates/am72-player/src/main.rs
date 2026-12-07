@@ -2,7 +2,7 @@
 //! encrypted content to: run it on its own and it says it holds no package; run
 //! it as a package and it asks for the activation code, then opens the content
 //! from memory.
-#![windows_subsystem = "windows"]
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
 #[cfg(windows)]

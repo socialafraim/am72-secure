@@ -4,7 +4,7 @@
 //! Windows desktop application (egui). The flow it drives lives in
 //! `am72-packager` and `am72-crypto`, both of which are tested on CI; this file
 //! is the window over them.
-#![windows_subsystem = "windows"]
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
 #[cfg(windows)]
