@@ -157,6 +157,18 @@ name = "am72-player"
 version = "0.1.0"
 dependencies = [
  "am72-core",
+ "am72-crypto",
+ "am72-machine-id",
+ "am72-package",
+ "am72-packager",
+ "am72-shield",
+ "am72-state",
+ "am72-stream",
+ "arboard",
+ "eframe",
+ "image",
+ "raw-window-handle",
+ "sha2",
 ]
 
 [[package]]
@@ -1476,10 +1488,23 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "image-webp"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c8d2831f3eb9706eeac62164959a288f12c047a3c53b353c6c00d5d60eb5c7f"
+dependencies = [
+ "byteorder-lite",
+ "quick-error",
 ]
 
 [[package]]

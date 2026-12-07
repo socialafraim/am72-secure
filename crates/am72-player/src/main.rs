@@ -1,7 +1,19 @@
-//! `am72-player` — Phase 1 scaffold. Prints the version and exits; the UI arrives in
-//! its own phase so that no half-built window ships.
+//! `am72-player` - the recipient's side. It is the stub the studio appends the
+//! encrypted content to: run it on its own and it says it holds no package; run
+//! it as a package and it asks for the activation code, then opens the content
+//! from memory.
+#![windows_subsystem = "windows"]
 #![forbid(unsafe_code)]
 
+#[cfg(windows)]
+mod player;
+
+#[cfg(windows)]
+fn main() -> eframe::Result<()> {
+    player::run()
+}
+
+#[cfg(not(windows))]
 fn main() {
-    println!("{} (phase 1 scaffold)", am72_core::version_string());
+    println!("AM72 Player is a Windows application.");
 }

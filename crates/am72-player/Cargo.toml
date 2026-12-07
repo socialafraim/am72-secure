@@ -9,6 +9,22 @@ repository.workspace = true
 
 [dependencies]
 am72-core = { path = "../am72-core" }
+am72-crypto = { path = "../am72-crypto" }
+am72-package = { path = "../am72-package" }
+am72-packager = { path = "../am72-packager" }
+am72-machine-id = { path = "../am72-machine-id" }
+am72-state = { path = "../am72-state" }
+am72-shield = { path = "../am72-shield" }
+am72-stream = { path = "../am72-stream" }
+sha2 = "0.10"
+
+# The player is a Windows desktop application; the GUI stack is only pulled in
+# for Windows so the rest of the workspace keeps building anywhere.
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts"] }
+arboard = "3.4"
+raw-window-handle = "0.6"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
 
 [[bin]]
 name = "am72-player"

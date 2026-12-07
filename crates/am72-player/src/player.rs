@@ -1,0 +1,443 @@
+//! The player window: activation, then the content from memory.
+//!
+//! Nothing is written to disk except the activation code the recipient already
+//! has, so they do not retype it. Content is decrypted into RAM, shown from RAM,
+//! and dropped when the window closes.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use am72_crypto::{Binding, LicenceScheme, MasterPasswordScheme};
+use am72_package::Metadata;
+use am72_packager::{open_package, package_secrets, PackageSecrets};
+use am72_state::{FileStore, RegistryStore, StateStore};
+use eframe::egui;
+use sha2::{Digest, Sha256};
+
+/// Launch the player on the file it was started from.
+pub fn run() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([960.0, 720.0])
+            .with_min_inner_size([560.0, 420.0]),
+        ..Default::default()
+    };
+    eframe::run_native("AM72 Player", options, Box::new(|cc| Ok(Box::new(Player::new(cc)))))
+}
+
+enum Opened {
+    Image(egui::TextureHandle),
+    Text(String),
+    Video(am72_stream::MemoryStream),
+    Unsupported(String),
+}
+
+struct Player {
+    bytes: Vec<u8>,
+    metadata: Option<Metadata>,
+    secrets: Option<PackageSecrets>,
+    machine_tag: String,
+    problem: Option<String>,
+    code_input: String,
+    error: String,
+    unlocked: bool,
+    opened: Option<Opened>,
+    watermark_at: egui::Pos2,
+    watermark_step: egui::Vec2,
+    shield_applied: bool,
+    recorder: Arc<AtomicBool>,
+}
+
+impl Player {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        let machine_tag = am72_machine_id::tag().unwrap_or_else(|_| String::from("(unavailable)"));
+
+        let bytes = match std::env::current_exe().and_then(std::fs::read) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return Self::broken(format!("Cannot read this program: {error}"), machine_tag);
+            }
+        };
+
+        let (metadata, secrets) = match package_secrets(&bytes) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                return Self::broken(
+                    "This program holds no protected file. Open the protected file you were sent."
+                        .to_string(),
+                    machine_tag,
+                );
+            }
+        };
+
+        let recorder = Arc::new(AtomicBool::new(false));
+        if metadata.block_recorders {
+            let flag = Arc::clone(&recorder);
+            std::thread::spawn(move || loop {
+                if am72_shield::blocked_process_running().is_some() {
+                    flag.store(true, Ordering::SeqCst);
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            });
+        }
+
+        let mut player = Self {
+            bytes,
+            metadata: Some(metadata),
+            secrets: Some(secrets),
+            machine_tag,
+            problem: None,
+            code_input: String::new(),
+            error: String::new(),
+            unlocked: false,
+            opened: None,
+            watermark_at: egui::pos2(60.0, 60.0),
+            watermark_step: egui::vec2(1.4, 0.9),
+            shield_applied: false,
+            recorder,
+        };
+
+        // An exe-only package, or a code this machine already activated with.
+        let binding = player.metadata.as_ref().and_then(|m| m.binding().ok());
+        if binding == Some(Binding::ExeOnly) {
+            player.unlock(&cc.egui_ctx);
+        } else if let Some(code) = player.cached_code() {
+            player.code_input = code;
+            player.attempt(&cc.egui_ctx);
+        }
+        player
+    }
+
+    fn broken(message: String, machine_tag: String) -> Self {
+        Self {
+            bytes: Vec::new(),
+            metadata: None,
+            secrets: None,
+            machine_tag,
+            problem: Some(message),
+            code_input: String::new(),
+            error: String::new(),
+            unlocked: false,
+            opened: None,
+            watermark_at: egui::pos2(60.0, 60.0),
+            watermark_step: egui::vec2(1.4, 0.9),
+            shield_applied: false,
+            recorder: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn attempt(&mut self, ctx: &egui::Context) {
+        self.error.clear();
+        let (Some(metadata), Some(secrets)) = (self.metadata.as_ref(), self.secrets.as_ref())
+        else {
+            return;
+        };
+
+        let registry = RegistryStore;
+        let file = FileStore::new(clock_file_path());
+        let stores: [&dyn StateStore; 2] = [&registry, &file];
+        if let Err(error) = am72_state::check_and_advance(
+            &secrets.auth,
+            metadata.created_ts,
+            am72_crypto::unix_secs_now(),
+            &stores,
+        ) {
+            self.error = error.to_string();
+            return;
+        }
+
+        let binding = match metadata.binding() {
+            Ok(binding) => binding,
+            Err(error) => {
+                self.error = error.to_string();
+                return;
+            }
+        };
+        let scheme = MasterPasswordScheme::from_auth_secret(secrets.auth);
+        if let Err(error) = scheme.verify_code(&self.machine_tag, binding, &self.code_input) {
+            self.error = match error.code() {
+                am72_core::Code::TokenExpired => "This activation code has expired.".to_string(),
+                _ => "That code is not valid for this machine.".to_string(),
+            };
+            return;
+        }
+
+        self.save_cached_code();
+        self.unlock(ctx);
+    }
+
+    fn unlock(&mut self, ctx: &egui::Context) {
+        let code = self.code_input.clone();
+        let opened = open_package(&self.bytes, &self.machine_tag, &code);
+        match opened {
+            Ok(package) => {
+                let ext = package.metadata.ext.to_lowercase();
+                self.opened = Some(match ext.as_str() {
+                    "png" | "jpg" | "jpeg" | "bmp" | "webp" => match image::load_from_memory(
+                        &package.plaintext,
+                    ) {
+                        Ok(dynamic) => {
+                            let rgba = dynamic.to_rgba8();
+                            let size = [rgba.width() as usize, rgba.height() as usize];
+                            let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
+                            Opened::Image(ctx.load_texture(
+                                "am72-content",
+                                image,
+                                egui::TextureOptions::LINEAR,
+                            ))
+                        }
+                        Err(error) => Opened::Unsupported(format!("Image could not be read: {error}")),
+                    },
+                    "txt" | "md" | "json" | "csv" | "xml" | "log" => {
+                        Opened::Text(String::from_utf8_lossy(&package.plaintext).to_string())
+                    }
+                    "mp4" | "mkv" | "avi" | "mov" | "webm" => {
+                        match am72_stream::serve(Arc::new(package.plaintext), "video/mp4") {
+                            Ok(stream) => Opened::Video(stream),
+                            Err(error) => Opened::Unsupported(error.to_string()),
+                        }
+                    }
+                    other => Opened::Unsupported(format!(
+                        "No viewer for .{other} files yet. The content stays in memory and is not written to disk."
+                    )),
+                });
+                self.unlocked = true;
+            }
+            Err(error) => self.error = error.to_string(),
+        }
+    }
+
+    fn cached_code(&self) -> Option<String> {
+        std::fs::read_to_string(self.cache_path()).ok().map(|code| code.trim().to_string())
+    }
+
+    fn save_cached_code(&self) {
+        let path = self.cache_path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, self.code_input.trim());
+    }
+
+    fn cache_path(&self) -> PathBuf {
+        let mut hasher = Sha256::new();
+        if let Some(metadata) = self.metadata.as_ref() {
+            hasher.update(metadata.filename.as_bytes());
+            hasher.update(metadata.nonce.as_bytes());
+        }
+        let digest = hex(&hasher.finalize());
+        cache_dir().join(format!("{}.lic", &digest[..16]))
+    }
+}
+
+impl eframe::App for Player {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if !self.shield_applied {
+            self.shield_applied = true;
+            apply_shield(frame);
+        }
+
+        if self.recorder.load(Ordering::SeqCst) && self.unlocked {
+            // Recording software appeared: drop the content and say so.
+            self.opened = None;
+            self.unlocked = false;
+            self.error =
+                "Recording software was detected. Close it and open the file again.".into();
+        }
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            if let Some(problem) = &self.problem {
+                ui.add_space(20.0);
+                ui.heading("AM72 Player");
+                ui.label(problem);
+                return;
+            }
+
+            if !self.unlocked {
+                self.activation_ui(ui, ctx);
+                return;
+            }
+            self.content_ui(ui);
+        });
+
+        if self.unlocked {
+            ctx.request_repaint_after(Duration::from_millis(40));
+        }
+    }
+}
+
+impl Player {
+    fn activation_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let prompt = self
+            .metadata
+            .as_ref()
+            .map(|metadata| metadata.prompt_message.clone())
+            .unwrap_or_default();
+        let filename =
+            self.metadata.as_ref().map(|metadata| metadata.filename.clone()).unwrap_or_default();
+
+        ui.add_space(14.0);
+        ui.heading("Protected content");
+        ui.label(filename);
+        ui.add_space(10.0);
+        if !prompt.is_empty() {
+            ui.group(|ui| {
+                ui.label(prompt);
+            });
+        }
+        ui.add_space(12.0);
+
+        ui.label(egui::RichText::new("This machine").strong());
+        ui.horizontal(|ui| {
+            let mut shown = self.machine_tag.clone();
+            ui.add(egui::TextEdit::singleline(&mut shown).desired_width(280.0).interactive(false));
+            if ui.button("Copy").clicked() {
+                copy_to_clipboard(&self.machine_tag);
+            }
+        });
+
+        ui.add_space(10.0);
+        ui.label(egui::RichText::new("Activation code").strong());
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut self.code_input)
+                .hint_text("Paste the code you were given")
+                .desired_width(f32::INFINITY),
+        );
+        if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+            self.attempt(ctx);
+        }
+
+        if !self.error.is_empty() {
+            ui.add_space(8.0);
+            ui.colored_label(egui::Color32::from_rgb(220, 80, 80), &self.error);
+        }
+
+        ui.add_space(12.0);
+        if ui.button("UNLOCK AND OPEN").clicked() {
+            self.attempt(ctx);
+        }
+    }
+
+    fn content_ui(&mut self, ui: &mut egui::Ui) {
+        let mut open_in_browser = None;
+        match self.opened.as_mut() {
+            Some(Opened::Image(texture)) => {
+                let available = ui.available_size();
+                ui.add(egui::Image::new(&*texture).max_size(available));
+            }
+            Some(Opened::Text(text)) => {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.monospace(text.clone());
+                });
+            }
+            Some(Opened::Video(stream)) => {
+                ui.heading("Video ready");
+                ui.label("The content is being served from memory on this machine.");
+                let url = stream.url().to_string();
+                ui.horizontal(|ui| {
+                    let mut shown = url.clone();
+                    ui.add(
+                        egui::TextEdit::singleline(&mut shown)
+                            .desired_width(420.0)
+                            .interactive(false),
+                    );
+                    if ui.button("Copy address").clicked() {
+                        copy_to_clipboard(&url);
+                    }
+                    if ui.button("Play").clicked() {
+                        open_in_browser = Some(url.clone());
+                    }
+                });
+            }
+            Some(Opened::Unsupported(message)) => {
+                ui.add_space(20.0);
+                ui.label(message.clone());
+            }
+            None => {
+                ui.label("Nothing to show.");
+            }
+        }
+
+        if let Some(url) = open_in_browser {
+            open_with_system(&url);
+        }
+
+        self.draw_watermark(ui);
+    }
+
+    fn draw_watermark(&mut self, ui: &mut egui::Ui) {
+        let text = self
+            .metadata
+            .as_ref()
+            .filter(|metadata| metadata.watermark_enabled)
+            .map(|metadata| metadata.watermark_text.clone())
+            .unwrap_or_default();
+        if text.is_empty() {
+            return;
+        }
+        let rect = ui.max_rect();
+        let position = self.watermark_at;
+        ui.painter().text(
+            position,
+            egui::Align2::LEFT_TOP,
+            text,
+            egui::FontId::proportional(22.0),
+            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 55),
+        );
+
+        let next = position + self.watermark_step;
+        self.watermark_at = egui::pos2(
+            clamp(next.x, rect.left(), rect.right() - 220.0, &mut self.watermark_step.x),
+            clamp(next.y, rect.top(), rect.bottom() - 40.0, &mut self.watermark_step.y),
+        );
+    }
+}
+
+fn clamp(value: f32, low: f32, high: f32, step: &mut f32) -> f32 {
+    if value < low || value > high {
+        *step = -*step;
+        return value.clamp(low, high);
+    }
+    value
+}
+
+fn apply_shield(frame: &eframe::Frame) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    if let Ok(handle) = frame.window_handle() {
+        if let RawWindowHandle::Win32(win32) = handle.as_raw() {
+            am72_shield::exclude_from_capture(win32.hwnd.get());
+        }
+    }
+}
+
+fn open_with_system(url: &str) {
+    let _ = std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn();
+}
+
+fn copy_to_clipboard(text: &str) {
+    if let Ok(mut clipboard) = arboard::Clipboard::new() {
+        let _ = clipboard.set_text(text.to_string());
+    }
+}
+
+fn cache_dir() -> PathBuf {
+    let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(base).join("AM72").join("licences")
+}
+
+fn clock_file_path() -> PathBuf {
+    let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(base).join("AM72").join("clock.state")
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}

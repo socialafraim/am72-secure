@@ -67,6 +67,26 @@ pub struct OpenedPackage {
     pub plaintext: Vec<u8>,
 }
 
+/// The secrets a package carries, after unmasking. The player needs them before
+/// it can check a code or decrypt anything, so this is the one place they leave
+/// the package.
+#[derive(Debug, Clone, Copy)]
+pub struct PackageSecrets {
+    /// The secret activation codes are checked against.
+    pub auth: [u8; 32],
+    /// The key the content is encrypted with.
+    pub content: [u8; 32],
+}
+
+/// Parse a package and unmask its two secrets without checking a code.
+pub fn package_secrets(bytes: &[u8]) -> Result<(Metadata, PackageSecrets), Am72Error> {
+    let overlay = parse(bytes)?;
+    let mask = from_hex(&overlay.metadata.mask)?;
+    let auth = secret_from_masked(&overlay.metadata.masked_auth, &mask)?;
+    let content = secret_from_masked(&overlay.metadata.masked_aes, &mask)?;
+    Ok((overlay.metadata, PackageSecrets { auth, content }))
+}
+
 /// Open a package the way the player does: check the code, unmask, decrypt.
 ///
 /// `machine_tag` is this machine's `HWID-...`; `code` may be empty for an
@@ -77,17 +97,13 @@ pub fn open_package(
     code: &str,
 ) -> Result<OpenedPackage, Am72Error> {
     let overlay = parse(bytes)?;
-    let metadata = overlay.metadata;
+    let (metadata, secrets) = package_secrets(bytes)?;
 
-    let mask = from_hex(&metadata.mask)?;
-    let auth_secret = secret_from_masked(&metadata.masked_auth, &mask)?;
-    let content_key = secret_from_masked(&metadata.masked_aes, &mask)?;
-
-    let scheme = MasterPasswordScheme::from_auth_secret(auth_secret);
+    let scheme = MasterPasswordScheme::from_auth_secret(secrets.auth);
     scheme.verify_code(machine_tag, metadata.binding()?, code)?;
 
     let nonce = nonce_from_hex(&metadata.nonce)?;
-    let plaintext = decrypt_content(&content_key, &nonce, overlay.payload)?;
+    let plaintext = decrypt_content(&secrets.content, &nonce, overlay.payload)?;
     Ok(OpenedPackage { metadata, plaintext })
 }
 
