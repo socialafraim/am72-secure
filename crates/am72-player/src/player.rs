@@ -19,9 +19,11 @@ use sha2::{Digest, Sha256};
 /// Launch the player on the file it was started from.
 pub fn run() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
+        // The activation window is small: four lines of text and two buttons.
+        // It grows only when the content actually opens (see `update`).
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([960.0, 720.0])
-            .with_min_inner_size([560.0, 420.0]),
+            .with_inner_size([480.0, 360.0])
+            .with_min_inner_size([440.0, 320.0]),
         ..Default::default()
     };
     eframe::run_native("AM72 Player", options, Box::new(|cc| Ok(Box::new(Player::new(cc)))))
@@ -48,6 +50,7 @@ struct Player {
     watermark_at: egui::Pos2,
     watermark_step: egui::Vec2,
     shield_applied: bool,
+    grown: bool,
     recorder: Arc<AtomicBool>,
 }
 
@@ -55,6 +58,11 @@ impl Player {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         am72_ui::install_arabic_font(&cc.egui_ctx);
+        cc.egui_ctx.style_mut(|style| {
+            for font in style.text_styles.values_mut() {
+                font.size *= 1.1;
+            }
+        });
         let machine_tag = am72_machine_id::tag().unwrap_or_else(|_| String::from("(unavailable)"));
 
         let bytes = match std::env::current_exe().and_then(std::fs::read) {
@@ -99,6 +107,7 @@ impl Player {
             watermark_at: egui::pos2(60.0, 60.0),
             watermark_step: egui::vec2(1.4, 0.9),
             shield_applied: false,
+            grown: false,
             recorder,
         };
 
@@ -127,6 +136,7 @@ impl Player {
             watermark_at: egui::pos2(60.0, 60.0),
             watermark_step: egui::vec2(1.4, 0.9),
             shield_applied: false,
+            grown: false,
             recorder: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -277,6 +287,10 @@ impl eframe::App for Player {
         });
 
         if self.unlocked {
+            if !self.grown {
+                self.grown = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1000.0, 760.0)));
+            }
             ctx.request_repaint_after(Duration::from_millis(40));
         }
     }

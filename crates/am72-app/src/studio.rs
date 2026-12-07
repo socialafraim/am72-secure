@@ -26,6 +26,12 @@ pub fn run() -> eframe::Result<()> {
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Protect,
+    Restore,
+}
+
 struct Studio {
     content_path: String,
     output_path: String,
@@ -37,6 +43,10 @@ struct Studio {
     recipient_tag: String,
     machine_tag: String,
     code: String,
+    show_password: bool,
+    tab: Tab,
+    restore_path: String,
+    restore_password: String,
     status: Status,
 }
 
@@ -60,6 +70,10 @@ impl Studio {
             recipient_tag: String::new(),
             machine_tag,
             code: String::new(),
+            show_password: false,
+            tab: Tab::Protect,
+            restore_path: String::new(),
+            restore_password: String::new(),
             status: Status::Idle,
         }
     }
@@ -126,116 +140,16 @@ impl eframe::App for Studio {
                 self.machine_tag,
                 am72_core::version_string()
             ));
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.tab, Tab::Protect, "Protect a file");
+                ui.selectable_value(&mut self.tab, Tab::Restore, "Restore a file");
+            });
             ui.separator();
 
-            ui.group(|ui| {
-                ui.label("1. Files");
-                ui.horizontal(|ui| {
-                    ui.label("File to protect");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.content_path)
-                            .desired_width(460.0)
-                            .hint_text("any file: video, PDF, image, document"),
-                    );
-                    if ui.button("Browse").clicked() {
-                        if let Some(path) = rfd::FileDialog::new().pick_file() {
-                            self.content_path = path.to_string_lossy().to_string();
-                            self.output_path.clear();
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Write to");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.output_path)
-                            .desired_width(460.0)
-                            .hint_text("empty: <file>_protected.exe next to the original"),
-                    );
-                });
-            });
-
-            ui.add_space(6.0);
-            ui.group(|ui| {
-                ui.label("2. Protection");
-                ui.horizontal(|ui| {
-                    ui.label("Master password");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.master_password)
-                            .password(true)
-                            .desired_width(300.0),
-                    );
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Binding");
-                    egui::ComboBox::from_id_salt("binding")
-                        .selected_text(binding_label(self.binding))
-                        .show_ui(ui, |ui| {
-                            for option in [Binding::Device, Binding::AnyDevice, Binding::ExeOnly] {
-                                ui.selectable_value(
-                                    &mut self.binding,
-                                    option,
-                                    binding_label(option),
-                                );
-                            }
-                        });
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Watermark text");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.watermark_text)
-                            .desired_width(300.0)
-                            .hint_text("shown over the content"),
-                    );
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Activation prompt");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.prompt_message).desired_width(400.0),
-                    );
-                });
-                if ui.button("ENCRYPT AND PACKAGE").clicked() {
-                    self.protect();
-                }
-            });
-
-            ui.add_space(6.0);
-            ui.group(|ui| {
-                ui.label("3. Activation code");
-                ui.horizontal(|ui| {
-                    ui.label("Recipient HWID");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.recipient_tag)
-                            .desired_width(300.0)
-                            .hint_text("empty: this machine"),
-                    );
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Expiry");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.expiry)
-                            .desired_width(140.0)
-                            .hint_text("YYYY-MM-DD, empty = lifetime"),
-                    );
-                    if ui.button("MINT CODE").clicked() {
-                        self.mint_code();
-                    }
-                });
-                if !self.code.is_empty() {
-                    ui.horizontal(|ui| {
-                        let mut shown = self.code.clone();
-                        ui.add(
-                            egui::TextEdit::singleline(&mut shown)
-                                .desired_width(460.0)
-                                .font(egui::TextStyle::Monospace),
-                        );
-                        if ui.button("Copy").clicked() {
-                            if let Ok(mut clipboard) = arboard::Clipboard::new() {
-                                let _ = clipboard.set_text(self.code.clone());
-                            }
-                        }
-                    });
-                }
-            });
+            match self.tab {
+                Tab::Protect => self.protect_ui(ui),
+                Tab::Restore => self.restore_ui(ui),
+            }
 
             ui.add_space(8.0);
             match &self.status {
@@ -251,6 +165,189 @@ impl eframe::App for Studio {
             }
         });
     }
+}
+
+impl Studio {
+    fn protect_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        ui.group(|ui| {
+            ui.label(egui::RichText::new("1. Files").strong());
+            field(
+                ui, "File to protect", &mut self.content_path,
+                "any file: PDF, video, image, document",
+            );
+            ui.horizontal(|ui| {
+                if ui.button("Choose a file").clicked() {
+                    if let Some(path) = rfd::FileDialog::new().pick_file() {
+                        self.content_path = path.to_string_lossy().to_string();
+                        self.output_path.clear();
+                    }
+                }
+                if ui.button("Choose several files (batch)").clicked() {
+                    self.protect_batch();
+                }
+            });
+            field(
+                ui, "Write to", &mut self.output_path,
+                "empty: <file>_protected.exe next to the original",
+            );
+        });
+
+        ui.add_space(6.0);
+        ui.group(|ui| {
+            ui.label(egui::RichText::new("2. Protection").strong());
+            ui.label("Master password");
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [ui.available_width() - 90.0, 26.0],
+                    egui::TextEdit::singleline(&mut self.master_password)
+                        .password(!self.show_password),
+                );
+                let label = if self.show_password { "Hide" } else { "Show" };
+                if ui.button(label).clicked() {
+                    self.show_password = !self.show_password;
+                }
+            });
+            ui.label("Binding");
+            egui::ComboBox::from_id_salt("binding")
+                .width(ui.available_width())
+                .selected_text(binding_label(self.binding))
+                .show_ui(ui, |ui| {
+                    for option in [Binding::Device, Binding::AnyDevice, Binding::ExeOnly] {
+                        ui.selectable_value(&mut self.binding, option, binding_label(option));
+                    }
+                });
+            field(
+                ui, "Watermark text", &mut self.watermark_text,
+                "drawn over the content while it plays",
+            );
+            field(
+                ui, "Activation prompt", &mut self.prompt_message, "the sentence the student sees",
+            );
+            ui.add_space(4.0);
+            if ui
+                .add_sized([ui.available_width(), 32.0], egui::Button::new("ENCRYPT AND PACKAGE"))
+                .clicked()
+            {
+                self.protect();
+            }
+        });
+
+        ui.add_space(6.0);
+        ui.group(|ui| {
+            ui.label(egui::RichText::new("3. Activation code").strong());
+            field(ui, "Recipient HWID", &mut self.recipient_tag, "empty: this machine");
+            field(ui, "Expiry", &mut self.expiry, "YYYY-MM-DD, empty = lifetime");
+            ui.horizontal(|ui| {
+                if ui.add_sized([160.0, 30.0], egui::Button::new("MINT CODE")).clicked() {
+                    self.mint_code();
+                }
+                let mut shown = self.code.clone();
+                ui.add_sized(
+                    [ui.available_width() - 80.0, 28.0],
+                    egui::TextEdit::singleline(&mut shown).font(egui::TextStyle::Monospace),
+                );
+                if ui.button("Copy").clicked() && !self.code.is_empty() {
+                    if let Ok(mut clipboard) = arboard::Clipboard::new() {
+                        let _ = clipboard.set_text(self.code.clone());
+                    }
+                }
+            });
+        });
+    }
+
+    fn restore_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        ui.group(|ui| {
+            ui.label(egui::RichText::new("Restore a protected file").strong());
+            ui.label(
+                "Give back the original file from a package you made, using the same master password.",
+            );
+            field(ui, "Protected file", &mut self.restore_path, "the *_protected.exe you made");
+            if ui.button("Choose a protected file").clicked() {
+                if let Some(path) =
+                    rfd::FileDialog::new().add_filter("executable", &["exe"]).pick_file()
+                {
+                    self.restore_path = path.to_string_lossy().to_string();
+                }
+            }
+            ui.label("Master password");
+            ui.add_sized(
+                [ui.available_width(), 26.0],
+                egui::TextEdit::singleline(&mut self.restore_password)
+                    .password(!self.show_password),
+            );
+            ui.add_space(4.0);
+            if ui.add_sized([ui.available_width(), 32.0], egui::Button::new("RESTORE")).clicked() {
+                self.restore();
+            }
+        });
+    }
+
+    fn protect_batch(&mut self) {
+        let Some(paths) = rfd::FileDialog::new().pick_files() else {
+            return;
+        };
+        if self.master_password.trim().is_empty() {
+            self.fail("Type the master password first: every file is protected with it.");
+            return;
+        }
+        let mut done = 0usize;
+        let mut first_error: Option<String> = None;
+        for path in paths {
+            match protect_file(
+                &path, &self.master_password, self.binding, &self.watermark_text,
+                &self.prompt_message, None,
+            ) {
+                Ok(_) => done += 1,
+                Err(message) => {
+                    if first_error.is_none() {
+                        first_error = Some(format!("{}: {message}", path.display()));
+                    }
+                }
+            }
+        }
+        match first_error {
+            None => self.ok(&format!("Protected {done} files, each next to its original.")),
+            Some(message) => {
+                self.fail(&format!("Protected {done} files, then stopped at {message}"))
+            }
+        }
+    }
+
+    fn restore(&mut self) {
+        let path = PathBuf::from(self.restore_path.trim());
+        if !path.is_file() {
+            self.fail("Choose the protected file you want to restore.");
+            return;
+        }
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.fail(&format!("Cannot read that file: {error}"));
+                return;
+            }
+        };
+        let opened =
+            match am72_packager::restore_with_master_password(&bytes, &self.restore_password) {
+                Ok(opened) => opened,
+                Err(error) => {
+                    self.fail(&describe(&error));
+                    return;
+                }
+            };
+        let original = path.with_file_name(opened.metadata.filename.clone());
+        match std::fs::write(&original, &opened.plaintext) {
+            Ok(()) => self.ok(&format!("Restored: {}", original.display())),
+            Err(error) => self.fail(&format!("Cannot write the restored file: {error}")),
+        }
+    }
+}
+
+/// A label with a full-width field under it, so nothing is crammed into a corner.
+fn field(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
+    ui.label(label);
+    ui.add_sized([ui.available_width(), 26.0], egui::TextEdit::singleline(value).hint_text(hint));
 }
 
 fn binding_label(binding: Binding) -> &'static str {

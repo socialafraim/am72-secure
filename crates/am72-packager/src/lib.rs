@@ -117,6 +117,32 @@ pub fn open_package(
     Ok(OpenedPackage { metadata, plaintext })
 }
 
+/// Decrypt a package with the owner's master password alone, without a code.
+///
+/// This is the studio's Restore: the owner made the package, so the master
+/// password is enough to give him his own file back.
+pub fn restore_with_master_password(
+    bytes: &[u8],
+    master_password: &str,
+) -> Result<OpenedPackage, Am72Error> {
+    let overlay = parse(bytes)?;
+    let (metadata, secrets) = package_secrets(bytes)?;
+
+    let (derived_auth, derived_key) = derive_secrets(master_password);
+    let mut difference = 0u8;
+    for (a, b) in derived_auth.iter().zip(secrets.auth.iter()) {
+        difference |= a ^ b;
+    }
+    if difference != 0 {
+        return Err(Am72Error::error(Code::TokenSignature)
+            .with_detail("restore: the master password does not match this package"));
+    }
+
+    let nonce = nonce_from_hex(&metadata.nonce)?;
+    let plaintext = decrypt_content(&derived_key, &nonce, overlay.payload)?;
+    Ok(OpenedPackage { metadata, plaintext })
+}
+
 fn secret_from_masked(masked_hex: &str, mask: &[u8]) -> Result<[u8; 32], Am72Error> {
     let masked = from_hex(masked_hex)?;
     let unmasked = xor_mask(&masked, mask);
