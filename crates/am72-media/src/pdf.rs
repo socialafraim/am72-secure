@@ -39,10 +39,22 @@ fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
+/// One unpack at a time, across threads and across two players starting together.
+///
+/// Without this, two threads can write and load the same file at once, and on
+/// Windows loading a file that another thread is replacing fails with a sharing
+/// violation - which is exactly how this first showed up in CI.
+static UNPACK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Unpack the engine once, verify it, and put its folder on the DLL search path.
 ///
 /// Returns the path of the DLL that was verified.
 pub fn ensure_pdfium() -> Result<PathBuf, Am72Error> {
+    let guard = match UNPACK_LOCK.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+
     let dir = runtime_dir();
     std::fs::create_dir_all(&dir).map_err(|_| Am72Error::error(Code::RuntimeUnavailable))?;
     let dll = dir.join("pdfium.dll");
@@ -50,7 +62,11 @@ pub fn ensure_pdfium() -> Result<PathBuf, Am72Error> {
     let current = std::fs::read(&dll).ok();
     let matches = current.as_deref().is_some_and(|bytes| sha256_hex(bytes) == PDFIUM_SHA256);
     if !matches {
-        std::fs::write(&dll, PDFIUM_DLL).map_err(|_| Am72Error::error(Code::RuntimeUnavailable))?;
+        // Write beside it and rename, so a reader never sees half a file.
+        let staging = dir.join("pdfium.dll.new");
+        std::fs::write(&staging, PDFIUM_DLL)
+            .map_err(|_| Am72Error::error(Code::RuntimeUnavailable))?;
+        std::fs::rename(&staging, &dll).map_err(|_| Am72Error::error(Code::RuntimeUnavailable))?;
     }
 
     let written = std::fs::read(&dll).map_err(|_| Am72Error::error(Code::RuntimeUnavailable))?;
@@ -59,6 +75,7 @@ pub fn ensure_pdfium() -> Result<PathBuf, Am72Error> {
     }
 
     put_on_dll_path(&dir)?;
+    drop(guard);
     Ok(dll)
 }
 
