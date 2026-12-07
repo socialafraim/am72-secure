@@ -70,15 +70,18 @@ so the first visual check has to come from the owner.
    the capture shield on a real HWND, the recorder watcher, and the Arabic question below.
 2. **Release template**: `cargo build --release -p am72-player`, copy `am72-player.exe` next to the
    studio as `stub_player.exe`, record its size and hash, and produce one real package end to end.
-3. **PDF and office viewing**: the Rust blueprint has no PDF renderer (the Python one used PyMuPDF).
-   Options are pdfium embedded and bound from memory, or a pure-Rust path; needs a decision before
-   it is built.
-4. **Video inside the window**: today the player serves the video over loopback and opens the system
-   handler. Playing inside the egui window needs a decode surface (ffmpeg or a webview).
-5. **Arabic text**: egui does not shape Arabic script, so an Arabic UI needs a bundled font plus a
-   shaping decision (the RTL gate, T-UI-001..006). The studio and player labels are English until
-   that is settled.
-6. Then Phase 2 items that survive the direction change: the golden-vector harness and `tracing`
+3. **Arabic text first** (ADR-0012): presentation-form shaping, `unicode-bidi` ordering, and a
+   bundled Amiri font, in `am72-i18n`. It touches the activation window, the watermark and the text
+   viewer, so everything built after it can show Arabic.
+4. **PDF inside the window** (ADR-0012): `pdfium-render` with `load_pdf_from_byte_vec`, the DLL
+   embedded in the player and unpacked once to `%LOCALAPPDATA%\AM72\runtime\`, SHA-256 checked,
+   never a temporary document file.
+5. **Video inside the window** (ADR-0012): the mpv render API through `libmpv2`, drawing into an
+   offscreen framebuffer we own and painting it as an egui texture; `mpv-2.dll` bundled the same
+   way. The system-player path is removed.
+6. **Public release**: a tag-driven CI step that attaches the studio, the player and a real package
+   to a GitHub release, so the owner can download them without signing in.
+7. Then Phase 2 items that survive the direction change: the golden-vector harness and `tracing`
    with redaction.
 
 ## Next decision point
