@@ -27,6 +27,8 @@ pub enum Code {
     PackageDamaged,
     /// A feature is scaffolded but not implemented yet.
     NotImplemented,
+    /// The player could not prepare a runtime piece it needs (a bundled DLL).
+    RuntimeUnavailable,
 }
 
 impl Code {
@@ -43,6 +45,7 @@ impl Code {
             Code::TokenUnwrap => "token.device_unusable",
             Code::PackageDamaged => "package.damaged",
             Code::NotImplemented => "internal.not_implemented",
+            Code::RuntimeUnavailable => "runtime.unavailable",
         }
     }
 
@@ -59,6 +62,7 @@ impl Code {
             Code::TokenUnwrap => "E_TOKEN_UNWRAP",
             Code::PackageDamaged => "E_PACKAGE_DAMAGED",
             Code::NotImplemented => "E_NOT_IMPLEMENTED",
+            Code::RuntimeUnavailable => "E_RUNTIME_UNAVAILABLE",
         }
     }
 }

@@ -10,5 +10,10 @@ repository.workspace = true
 [dependencies]
 am72-core = { path = "../am72-core" }
 
+[target.'cfg(windows)'.dependencies]
+pdfium-render = "0.9"
+sha2 = "0.10"
+windows-sys = { version = "0.59", features = ["Win32_System_LibraryLoader"] }
+
 [lints]
 workspace = true

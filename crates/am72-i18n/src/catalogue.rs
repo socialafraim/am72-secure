@@ -21,10 +21,11 @@ pub enum Key {
     TokenDeviceUnusable,
     PackageDamaged,
     InternalNotImplemented,
+    RuntimeUnavailable,
 }
 
 impl Key {
-    pub const ALL: [Key; 17] = [
+    pub const ALL: [Key; 18] = [
         Key::AppTitle,
         Key::PlayerMachineIdLabel,
         Key::PlayerCopyMachineId,
@@ -42,6 +43,7 @@ impl Key {
         Key::TokenDeviceUnusable,
         Key::PackageDamaged,
         Key::InternalNotImplemented,
+        Key::RuntimeUnavailable,
     ];
 }
 
@@ -108,5 +110,10 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
 
         (Key::InternalNotImplemented, Lang::Ar) => "الحاجة دي لسه مش متاحة في النسخة دي.",
         (Key::InternalNotImplemented, Lang::En) => "This feature is not available in this build.",
+
+        (Key::RuntimeUnavailable, Lang::Ar) => "تعذّر تجهيز مشغّل المستندات على الجهاز ده.",
+        (Key::RuntimeUnavailable, Lang::En) => {
+            "The document engine could not be prepared on this machine."
+        }
     }
 }

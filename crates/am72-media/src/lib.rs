@@ -3,7 +3,10 @@
 //! Scaffolded in Phase 1: the crate exists, the dependency direction is fixed,
 //! and every entry point returns `Code::NotImplemented` so nothing can silently
 //! appear to work before its phase.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+
+#[cfg(windows)]
+pub mod pdf;
 
 use am72_core::{Am72Error, Code};
 
