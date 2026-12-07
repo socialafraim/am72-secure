@@ -17,6 +17,7 @@ am72-packager = { path = "../am72-packager" }
 am72-machine-id = { path = "../am72-machine-id" }
 am72-state = { path = "../am72-state" }
 am72-shield = { path = "../am72-shield" }
+am72-media = { path = "../am72-media" }
 am72-stream = { path = "../am72-stream" }
 sha2 = "0.10"
 

@@ -31,6 +31,7 @@ enum Opened {
     Image(egui::TextureHandle),
     Text(String),
     Video(am72_stream::MemoryStream),
+    Pdf { bytes: Vec<u8>, page: usize, pages: usize, texture: egui::TextureHandle },
     Unsupported(String),
 }
 
@@ -195,6 +196,17 @@ impl Player {
                     "txt" | "md" | "json" | "csv" | "xml" | "log" => {
                         Opened::Text(String::from_utf8_lossy(&package.plaintext).to_string())
                     }
+                    "pdf" => match pdf_texture(ctx, &package.plaintext, 0) {
+                        Ok((texture, pages)) => Opened::Pdf {
+                            bytes: package.plaintext.clone(),
+                            page: 0,
+                            pages,
+                            texture,
+                        },
+                        Err(code) => Opened::Unsupported(format!(
+                            "The PDF could not be opened ({code:?})."
+                        )),
+                    },
                     "mp4" | "mkv" | "avi" | "mov" | "webm" => {
                         match am72_stream::serve(Arc::new(package.plaintext), "video/mp4") {
                             Ok(stream) => Opened::Video(stream),
@@ -334,6 +346,34 @@ impl Player {
                     ui.monospace(text.clone());
                 });
             }
+            Some(Opened::Pdf { bytes, page, pages, texture }) => {
+                let available = ui.available_size();
+                ui.add(egui::Image::new(&*texture).max_size(available));
+                let mut wanted = None;
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(*page > 0, egui::Button::new("Previous page")).clicked() {
+                        wanted = Some(page.saturating_sub(1));
+                    }
+                    ui.label(format!("Page {} of {}", *page + 1, *pages));
+                    if ui.add_enabled(*page + 1 < *pages, egui::Button::new("Next page")).clicked()
+                    {
+                        wanted = Some(*page + 1);
+                    }
+                });
+                if let Some(target) = wanted {
+                    match pdf_texture(ui.ctx(), bytes, target) {
+                        Ok((fresh, count)) => {
+                            *texture = fresh;
+                            *page = target;
+                            *pages = count;
+                        }
+                        Err(code) => {
+                            *page = 0;
+                            ui.label(format!("That page could not be drawn ({code:?})."));
+                        }
+                    }
+                }
+            }
             Some(Opened::Video(stream)) => {
                 ui.heading("Video ready");
                 ui.label("The content is being served from memory on this machine.");
@@ -441,6 +481,19 @@ fn hex(bytes: &[u8]) -> String {
         out.push_str(&format!("{byte:02x}"));
     }
     out
+}
+
+/// Draw one page of an in-memory PDF into a texture the window can paint.
+fn pdf_texture(
+    ctx: &egui::Context,
+    bytes: &[u8],
+    page: usize,
+) -> Result<(egui::TextureHandle, usize), am72_core::Code> {
+    let pages = am72_media::pdf::page_count(bytes).map_err(|error| error.code())?;
+    let rendered = am72_media::pdf::render_page(bytes, page, 1200).map_err(|error| error.code())?;
+    let size = [rendered.width as usize, rendered.height as usize];
+    let image = egui::ColorImage::from_rgba_unmultiplied(size, &rendered.rgba);
+    Ok((ctx.load_texture(format!("am72-pdf-{page}"), image, egui::TextureOptions::LINEAR), pages))
 }
 
 /// Shapes one line of stored text for display: Arabic letters become the forms

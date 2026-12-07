@@ -169,6 +169,7 @@ dependencies = [
  "am72-crypto",
  "am72-i18n",
  "am72-machine-id",
+ "am72-media",
  "am72-package",
  "am72-packager",
  "am72-shield",
