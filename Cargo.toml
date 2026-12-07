@@ -16,6 +16,7 @@ members = [
     "crates/am72-shield",
     "crates/am72-stream",
     "crates/am72-state",
+    "crates/am72-packager",
 ]
 
 [workspace.package]

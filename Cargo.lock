@@ -100,6 +100,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "am72-packager"
+version = "0.1.0"
+dependencies = [
+ "am72-core",
+ "am72-crypto",
+ "am72-package",
+ "rand",
+]
+
+[[package]]
 name = "am72-player"
 version = "0.1.0"
 dependencies = [
