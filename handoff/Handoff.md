@@ -18,6 +18,7 @@ fixes on the first run; that is normal for a hand-written scaffold and must not 
 | O-2 | 522-character signed Playback Password, no shared secret in the player |
 | O-4 | No code-signing certificate for now; signing stage kept in the build (ADR-0008) |
 | O-8 | No master-password recovery; forced encrypted backup at setup |
+| O-13 | Fully standalone product: no licensing, Machine ID, token format or keygen shared with the inventory program (ADR-0009) |
 | O-3, O-5, O-6, O-7, O-9, O-10, O-11, O-12 | Follow the recommendations in PHASE0_REPORT.md §6 |
 
 ## What exists

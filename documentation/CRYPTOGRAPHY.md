@@ -28,7 +28,7 @@ Applies to: `am72-crypto` crate, `am72-token` crate, the owner tool and the stan
 | Randomness | OS CSPRNG | — | `getrandom` (BCryptGenRandom on Windows) | MIT OR Apache-2.0 |
 | Hashing | SHA-256 | — | `sha2` 0.11 | Apache-2.0 OR MIT |
 
-**Why P-256 and not Ed25519/X25519.** Device keys live in the Windows TPM through the CNG Platform Crypto Provider, whose well-supported key types on Windows 10 and 11 are RSA and NIST curves (P-256, P-384). Ed25519/X25519 key storage is not uniformly available there, so choosing them would push device keys back into software storage on many machines. One curve for signature and ECDH also means one dependency and one public-key encoding. This is the same reasoning used for the license-code signing in the user's inventory product, so both products share one signing scheme.
+**Why P-256 and not Ed25519/X25519.** Device keys live in the Windows TPM through the CNG Platform Crypto Provider, whose well-supported key types on Windows 10 and 11 are RSA and NIST curves (P-256, P-384). Ed25519/X25519 key storage is not uniformly available there, so choosing them would push device keys back into software storage on many machines. One curve for signature and ECDH also means one dependency and one public-key encoding. AM72's signing scheme is its own: own keys, own labels, own formats, no interoperability with any other program (ADR-0009).
 
 **Why HPKE and not hand-rolled ECDH+AES.** RFC 9180 defines the exact KDF labelling, context binding and nonce derivation. `hpke` implements it and is validated against the RFC's published test vectors. Hand-assembling ECDH + HKDF + AES-GCM is where most home-grown schemes fail.
 

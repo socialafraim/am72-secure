@@ -213,6 +213,7 @@ The three riskiest items are the RTL layer (week 1 gate), video integration (Pha
 | O-2 | **522-character signed token** accepted; no shared secret in the player | token format frozen; the 394-character variant is dropped, not deferred |
 | O-4 | **No code-signing certificate for now**; keep the signing stage in the build so a certificate can be added without an architecture change | ADR-0008; `signed = false` recorded per package; the app warns and gives the recipient the right sentence |
 | O-8 | **No master-password recovery**, forced encrypted backup at setup | KEY_MANAGEMENT.md §6 stands as written |
+| O-13 | **AM72 Secure is fully independent**: no licensing, Machine ID format, token format or keygen shared with the inventory program | ADR-0009; own owner tool and own crypto core; CI fails on any dependency outside this workspace |
 
 O-3, O-5, O-6, O-7, O-9, O-10, O-11 and O-12 follow the recommendations in §6 unless the owner says otherwise.
 Phase 1 started on this basis.

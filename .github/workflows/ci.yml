@@ -31,6 +31,23 @@ jobs:
           fi
       # cargo-deny's own action is a Docker action and cannot run on a Windows
       # runner, so it is installed and invoked directly.
+      # AM72 Secure shares no code with any other product (ADR-0009): every
+      # path dependency must point at a crate inside this workspace.
+      - name: standalone (no dependency outside this workspace)
+        shell: bash
+        run: |
+          # Manifest paths are either inside the crate (src/...) or a sibling
+          # workspace member (../am72-*). Anything else means code is being
+          # pulled in from outside this workspace.
+          bad=$(grep -rhoE 'path *= *"[^"]+"' --include=Cargo.toml crates \
+                | sed -E 's/.*"([^"]+)"/\1/' \
+                | sort -u \
+                | grep -vE '^(src/|\.\./am72-[a-z0-9-]+$)' || true)
+          if [ -n "$bad" ]; then
+            echo "a crate depends on a path outside this workspace:"
+            printf '%s\n' "$bad"
+            exit 1
+          fi
       - name: licences and advisories
         run: |
           cargo install cargo-deny --locked
