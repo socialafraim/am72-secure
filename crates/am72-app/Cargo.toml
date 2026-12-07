@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
 
 [dependencies]
 am72-core = { path = "../am72-core" }
@@ -12,3 +14,6 @@ am72-i18n = { path = "../am72-i18n" }
 [[bin]]
 name = "am72-secure"
 path = "src/main.rs"
+
+[lints]
+workspace = true

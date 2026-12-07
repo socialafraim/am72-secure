@@ -74,7 +74,7 @@ mod tests {
         super::info("hello");
         super::failure(super::Code::TokenSignature, "sig mismatch");
         let body = std::fs::read_to_string(&path).expect("read");
-        assert!(body.contains("INFO\thello"));
+        assert!(body.contains("INFO\t-\thello"));
         assert!(body.contains("E_TOKEN_SIG\tsig mismatch"));
     }
 }

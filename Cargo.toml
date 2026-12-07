@@ -21,7 +21,7 @@ edition = "2021"
 rust-version = "1.95"
 license = "GPL-3.0-only"
 authors = ["Afraim Malak"]
-repository = "https://github.com/Afraim72/am72-secure"
+repository = "https://github.com/socialafraim/am72-secure"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
