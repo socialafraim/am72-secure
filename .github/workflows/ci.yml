@@ -14,11 +14,7 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      # Advisory until the tree has been formatted by a machine with a Rust
-      # toolchain: this scaffold was written without one. Remove continue-on-error
-      # after the first `cargo fmt --all` commit (see handoff/Handoff.md).
       - name: format
-        continue-on-error: true
         run: cargo fmt --all -- --check
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
