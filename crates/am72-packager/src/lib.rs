@@ -247,12 +247,23 @@ mod tests {
         Ok(())
     }
 
+    /// Resolves a relative path against the workspace root, because a test binary
+    /// runs with the crate directory as its working directory.
+    fn workspace_path(path: &str) -> std::path::PathBuf {
+        let p = std::path::Path::new(path);
+        if p.is_absolute() {
+            return p.to_path_buf();
+        }
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join(p)
+    }
+
     #[test]
     fn a_real_stub_produces_a_real_package() -> Result<(), Box<dyn std::error::Error>> {
         // Runs only when CI hands it a compiled stub player.
         let Ok(stub_path) = std::env::var("AM72_STUB_PATH") else {
             return Ok(());
         };
+        let stub_path = workspace_path(&stub_path);
         let stub = std::fs::read(&stub_path)?;
         assert!(stub.starts_with(b"MZ"), "the stub is not a Windows executable");
 
@@ -267,15 +278,17 @@ mod tests {
         };
         let package = build_package(&request)?;
 
-        let out =
-            std::env::var("AM72_PACKAGE_OUT").unwrap_or_else(|_| "note_protected.exe".to_string());
+        let out = workspace_path(
+            &std::env::var("AM72_PACKAGE_OUT")
+                .unwrap_or_else(|_| "target/release/note_protected.exe".to_string()),
+        );
         std::fs::write(&out, &package)?;
 
         let code = MasterPasswordScheme::from_master_password("ci master password")
             .generate_code_for(Binding::AnyDevice, "ANY", "")?;
         let opened = open_package(&package, "HWID-0000-0000-0000-0000", &code)?;
         assert_eq!(opened.plaintext, b"hello from CI");
-        println!("real package written to {out} ({} bytes)", package.len());
+        println!("real package written to {} ({} bytes)", out.display(), package.len());
         Ok(())
     }
 
