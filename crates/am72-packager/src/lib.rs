@@ -32,6 +32,12 @@ pub struct PackageRequest {
     pub binding: Binding,
     /// The owner's master password.
     pub master_password: String,
+    /// Text drawn over the content while it plays; empty turns the watermark off.
+    pub watermark_text: String,
+    /// The sentence the activation window shows the recipient.
+    pub prompt_message: String,
+    /// Refuse to play while a screen recorder or debugger is running.
+    pub block_recorders: bool,
     /// Creation time in Unix seconds; 0 uses the current time.
     pub created_ts: u64,
 }
@@ -49,6 +55,10 @@ pub fn build_package(request: &PackageRequest) -> Result<Vec<u8>, Am72Error> {
         if request.created_ts == 0 { am72_crypto::unix_secs_now() } else { request.created_ts };
 
     let mut metadata = Metadata::new(&request.filename, &request.ext, request.binding);
+    metadata.watermark_enabled = !request.watermark_text.trim().is_empty();
+    metadata.watermark_text = request.watermark_text.clone();
+    metadata.prompt_message = request.prompt_message.clone();
+    metadata.block_recorders = request.block_recorders;
     metadata.created_ts = created_ts;
     metadata.nonce = to_hex(&nonce);
     metadata.mask = to_hex(&mask);
@@ -179,6 +189,9 @@ mod tests {
             ext: "mp4".to_string(),
             binding,
             master_password: "owner master password".to_string(),
+            watermark_text: String::new(),
+            prompt_message: String::new(),
+            block_recorders: true,
             created_ts: 1_767_225_600,
         }
     }
@@ -274,6 +287,9 @@ mod tests {
             ext: "txt".to_string(),
             binding: Binding::AnyDevice,
             master_password: "ci master password".to_string(),
+            watermark_text: String::new(),
+            prompt_message: String::new(),
+            block_recorders: true,
             created_ts: 0,
         };
         let package = build_package(&request)?;

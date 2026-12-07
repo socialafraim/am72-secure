@@ -21,8 +21,14 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       # The failure text goes to the job summary as well as the log: the log
       # viewer truncates long steps, and a failing test must be readable.
+      # The studio embeds the player, and its Windows test proves the ENCRYPT
+      # button path with that embedded template, so the player is built first.
+      - name: player template for the tests
+        run: cargo build --release --locked -p am72-player
       - name: test
         shell: bash
+        env:
+          AM72_PLAYER_STUB: target/release/am72-player.exe
         run: |
           set -o pipefail
           cargo test --workspace --locked 2>&1 | tee test-output.txt
