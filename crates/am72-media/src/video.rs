@@ -34,6 +34,12 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 /// Unpack libmpv once into the runtime folder, verify it, and return its path.
 pub fn ensure_mpv() -> Result<PathBuf, Am72Error> {
+    // One unpack at a time: two threads writing the same 116 MB file at once is
+    // how the pdfium test failed before, and the same trap is here.
+    let guard = match crate::pdf::UNPACK_LOCK.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
     let dir = crate::pdf::runtime_dir();
     std::fs::create_dir_all(&dir).map_err(|_| Am72Error::error(Code::RuntimeUnavailable))?;
     let dll = dir.join(MPV_DLL_NAME);
@@ -49,6 +55,7 @@ pub fn ensure_mpv() -> Result<PathBuf, Am72Error> {
             .with_detail("the unpacked libmpv-2.dll does not match its recorded hash"));
     }
     crate::pdf::put_on_dll_path(&dir)?;
+    drop(guard);
     Ok(dll)
 }
 

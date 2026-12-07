@@ -44,7 +44,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// Without this, two threads can write and load the same file at once, and on
 /// Windows loading a file that another thread is replacing fails with a sharing
 /// violation - which is exactly how this first showed up in CI.
-static UNPACK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static UNPACK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Unpack the engine once, verify it, and put its folder on the DLL search path.
 ///
