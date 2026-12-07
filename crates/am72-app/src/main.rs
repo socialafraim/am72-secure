@@ -1,7 +1,21 @@
-//! `am72-secure` — Phase 1 scaffold. Prints the version and exits; the UI arrives in
-//! its own phase so that no half-built window ships.
+//! `am72-studio` - the owner's side: pick a file, protect it into a single
+//! executable, and mint an activation code for the recipient's machine.
+//!
+//! Windows desktop application (egui). The flow it drives lives in
+//! `am72-packager` and `am72-crypto`, both of which are tested on CI; this file
+//! is the window over them.
+#![windows_subsystem = "windows"]
 #![forbid(unsafe_code)]
 
+#[cfg(windows)]
+mod studio;
+
+#[cfg(windows)]
+fn main() -> eframe::Result<()> {
+    studio::run()
+}
+
+#[cfg(not(windows))]
 fn main() {
-    println!("{} (phase 1 scaffold)", am72_core::version_string());
+    println!("AM72 Studio is a Windows application.");
 }
