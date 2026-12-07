@@ -92,14 +92,33 @@ fn put_on_dll_path(dir: &Path) -> Result<(), Am72Error> {
     Ok(())
 }
 
-/// Bind to the engine we just unpacked, keeping the loader's own message in the
-/// log-only detail so a failure on a real machine can be diagnosed from it.
-fn engine(dll: &Path) -> Result<Pdfium, Am72Error> {
-    let bindings = Pdfium::bind_to_library(dll).map_err(|error| {
-        Am72Error::error(Code::RuntimeUnavailable)
-            .with_detail(format!("bind {}: {error}", dll.display()))
-    })?;
-    Ok(Pdfium::new(bindings))
+thread_local! {
+    /// pdfium binds once per process and refuses a second bind with
+    /// `PdfiumLibraryBindingsAlreadyInitialized`, so the binding is kept here
+    /// and reused. A thread-local is enough: the window renders on one thread.
+    static ENGINE: std::cell::RefCell<Option<(PathBuf, Pdfium)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Bind to the engine we just unpacked, or hand back the binding made earlier.
+fn with_engine<T>(
+    use_engine: impl FnOnce(&Pdfium) -> Result<T, Am72Error>,
+) -> Result<T, Am72Error> {
+    let dll = ensure_pdfium()?;
+    ENGINE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.as_ref().is_none_or(|(bound, _)| bound != &dll) {
+            let bindings = Pdfium::bind_to_library(&dll).map_err(|error| {
+                Am72Error::error(Code::RuntimeUnavailable)
+                    .with_detail(format!("bind {}: {error}", dll.display()))
+            })?;
+            *slot = Some((dll.clone(), Pdfium::new(bindings)));
+        }
+        match slot.as_ref() {
+            Some((_, pdfium)) => use_engine(pdfium),
+            None => Err(Am72Error::error(Code::RuntimeUnavailable)),
+        }
+    })
 }
 
 /// One page, as the window needs it.
@@ -117,36 +136,37 @@ pub fn render_page(
     page_index: usize,
     target_width: u32,
 ) -> Result<RenderedPage, Am72Error> {
-    let dll = ensure_pdfium()?;
-    let pdfium = engine(&dll)?;
+    with_engine(|pdfium| {
+        let document = pdfium.load_pdf_from_byte_vec(pdf.to_vec(), None).map_err(|error| {
+            Am72Error::error(Code::PackageDamaged).with_detail(format!("pdfium: {error}"))
+        })?;
+        let index =
+            i32::try_from(page_index).map_err(|_| Am72Error::error(Code::PackageDamaged))?;
+        let page =
+            document.pages().get(index).map_err(|_| Am72Error::error(Code::PackageDamaged))?;
 
-    let document = pdfium.load_pdf_from_byte_vec(pdf.to_vec(), None).map_err(|error| {
-        Am72Error::error(Code::PackageDamaged).with_detail(format!("pdfium: {error}"))
-    })?;
-    let index = i32::try_from(page_index).map_err(|_| Am72Error::error(Code::PackageDamaged))?;
-    let page = document.pages().get(index).map_err(|_| Am72Error::error(Code::PackageDamaged))?;
+        let width = i32::try_from(target_width.max(320))
+            .map_err(|_| Am72Error::error(Code::PackageDamaged))?;
+        let config = PdfRenderConfig::new().set_target_width(width);
+        let bitmap =
+            page.render_with_config(&config).map_err(|_| Am72Error::error(Code::PackageDamaged))?;
 
-    let width =
-        i32::try_from(target_width.max(320)).map_err(|_| Am72Error::error(Code::PackageDamaged))?;
-    let config = PdfRenderConfig::new().set_target_width(width);
-    let bitmap =
-        page.render_with_config(&config).map_err(|_| Am72Error::error(Code::PackageDamaged))?;
-
-    let width =
-        u32::try_from(bitmap.width()).map_err(|_| Am72Error::error(Code::PackageDamaged))?;
-    let height =
-        u32::try_from(bitmap.height()).map_err(|_| Am72Error::error(Code::PackageDamaged))?;
-    Ok(RenderedPage { width, height, rgba: bitmap.as_rgba_bytes().to_vec() })
+        let width =
+            u32::try_from(bitmap.width()).map_err(|_| Am72Error::error(Code::PackageDamaged))?;
+        let height =
+            u32::try_from(bitmap.height()).map_err(|_| Am72Error::error(Code::PackageDamaged))?;
+        Ok(RenderedPage { width, height, rgba: bitmap.as_rgba_bytes().to_vec() })
+    })
 }
 
 /// How many pages the document has.
 pub fn page_count(pdf: &[u8]) -> Result<usize, Am72Error> {
-    let dll = ensure_pdfium()?;
-    let pdfium = engine(&dll)?;
-    let document = pdfium.load_pdf_from_byte_vec(pdf.to_vec(), None).map_err(|error| {
-        Am72Error::error(Code::PackageDamaged).with_detail(format!("pdfium: {error}"))
-    })?;
-    Ok(document.pages().len() as usize)
+    with_engine(|pdfium| {
+        let document = pdfium.load_pdf_from_byte_vec(pdf.to_vec(), None).map_err(|error| {
+            Am72Error::error(Code::PackageDamaged).with_detail(format!("pdfium: {error}"))
+        })?;
+        Ok(document.pages().len() as usize)
+    })
 }
 
 #[cfg(test)]
