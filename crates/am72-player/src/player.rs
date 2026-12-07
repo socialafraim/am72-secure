@@ -335,7 +335,6 @@ impl Player {
     }
 
     fn content_ui(&mut self, ui: &mut egui::Ui) {
-        let mut open_in_browser = None;
         match self.opened.as_mut() {
             Some(Opened::Image(texture)) => {
                 let available = ui.available_size();
@@ -375,23 +374,17 @@ impl Player {
                 }
             }
             Some(Opened::Video(stream)) => {
-                ui.heading("Video ready");
-                ui.label("The content is being served from memory on this machine.");
-                let url = stream.url().to_string();
-                ui.horizontal(|ui| {
-                    let mut shown = url.clone();
-                    ui.add(
-                        egui::TextEdit::singleline(&mut shown)
-                            .desired_width(420.0)
-                            .interactive(false),
-                    );
-                    if ui.button("Copy address").clicked() {
-                        copy_to_clipboard(&url);
-                    }
-                    if ui.button("Play").clicked() {
-                        open_in_browser = Some(url.clone());
-                    }
-                });
+                // The loopback server keeps the bytes in memory, but the picture
+                // is not drawn by this window yet. The owner ruled out handing the
+                // stream to the system player: that would expose the local address
+                // and put the video outside the capture shield and the watermark
+                // (ADR-0012). Until the in-window engine lands, say so plainly.
+                let _ = stream;
+                ui.add_space(20.0);
+                ui.label(shape(
+                    "الفيديو جوه النافذة في النسخة الجاية. مش هيتم فتحه في مشغل النظام عشان ما يخرجش عن الحماية.",
+                ));
+                ui.label("In-window video playback arrives with the video engine.");
             }
             Some(Opened::Unsupported(message)) => {
                 ui.add_space(20.0);
@@ -400,10 +393,6 @@ impl Player {
             None => {
                 ui.label("Nothing to show.");
             }
-        }
-
-        if let Some(url) = open_in_browser {
-            open_with_system(&url);
         }
 
         self.draw_watermark(ui);
@@ -453,10 +442,6 @@ fn apply_shield(frame: &eframe::Frame) {
             am72_shield::exclude_from_capture(win32.hwnd.get());
         }
     }
-}
-
-fn open_with_system(url: &str) {
-    let _ = std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn();
 }
 
 fn copy_to_clipboard(text: &str) {
