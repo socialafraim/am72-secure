@@ -32,7 +32,7 @@ pub fn run() -> eframe::Result<()> {
 enum Opened {
     Image(egui::TextureHandle),
     Text(String),
-    Video(am72_stream::MemoryStream),
+    Video(crate::video_surface::VideoSurface),
     Pdf { bytes: Vec<u8>, page: usize, pages: usize, texture: egui::TextureHandle },
     Unsupported(String),
 }
@@ -51,6 +51,8 @@ struct Player {
     watermark_at: egui::Pos2,
     watermark_step: egui::Vec2,
     shield_applied: bool,
+    pending_unlock: bool,
+    paused: bool,
     grown: bool,
     recorder: Arc<AtomicBool>,
 }
@@ -109,6 +111,8 @@ impl Player {
             watermark_at: egui::pos2(60.0, 60.0),
             watermark_step: egui::vec2(1.4, 0.9),
             shield_applied: false,
+            pending_unlock: false,
+            paused: false,
             grown: false,
             recorder,
         };
@@ -116,10 +120,10 @@ impl Player {
         // An exe-only package, or a code this machine already activated with.
         let binding = player.metadata.as_ref().and_then(|m| m.binding().ok());
         if binding == Some(Binding::ExeOnly) {
-            player.unlock(&cc.egui_ctx);
+            player.unlock(&cc.egui_ctx, None);
         } else if let Some(code) = player.cached_code() {
             player.code_input = code;
-            player.attempt(&cc.egui_ctx);
+            player.attempt(&cc.egui_ctx, None);
         }
         player
     }
@@ -139,12 +143,14 @@ impl Player {
             watermark_at: egui::pos2(60.0, 60.0),
             watermark_step: egui::vec2(1.4, 0.9),
             shield_applied: false,
+            pending_unlock: false,
+            paused: false,
             grown: false,
             recorder: Arc::new(AtomicBool::new(false)),
         }
     }
 
-    fn attempt(&mut self, ctx: &egui::Context) {
+    fn attempt(&mut self, ctx: &egui::Context, gl: Option<&eframe::glow::Context>) {
         self.error.clear();
         let (Some(metadata), Some(secrets)) = (self.metadata.as_ref(), self.secrets.as_ref())
         else {
@@ -201,10 +207,10 @@ impl Player {
 
         self.claims = claims;
         self.save_cached_code();
-        self.unlock(ctx);
+        self.unlock(ctx, gl);
     }
 
-    fn unlock(&mut self, ctx: &egui::Context) {
+    fn unlock(&mut self, ctx: &egui::Context, gl: Option<&eframe::glow::Context>) {
         let code = self.code_input.clone();
         let opened = open_package(&self.bytes, &self.machine_tag, &code);
         match opened {
@@ -241,8 +247,26 @@ impl Player {
                         )),
                     },
                     "mp4" | "mkv" | "avi" | "mov" | "webm" => {
+                        // mpv draws into a framebuffer this window owns; the bytes
+                        // reach it over a loopback stream that lives and dies with
+                        // the surface. Nothing is written to disk and no other
+                        // window ever shows the picture.
                         match am72_stream::serve(Arc::new(package.plaintext), "video/mp4") {
-                            Ok(stream) => Opened::Video(stream),
+                            Ok(stream) => match gl {
+                                Some(gl) => {
+                                    match crate::video_surface::VideoSurface::open(
+                                        gl, ctx, stream, 1280, 720,
+                                    ) {
+                                        Ok(surface) => Opened::Video(surface),
+                                        Err(error) => Opened::Unsupported(format!(
+                                            "The video engine could not start: {error}"
+                                        )),
+                                    }
+                                }
+                                None => Opened::Unsupported(
+                                    "This window has no drawing surface for video.".to_string(),
+                                ),
+                            },
                             Err(error) => Opened::Unsupported(error.to_string()),
                         }
                     }
@@ -294,6 +318,11 @@ impl eframe::App for Player {
                 "Recording software was detected. Close it and open the file again.".into();
         }
 
+        if self.pending_unlock {
+            self.pending_unlock = false;
+            self.attempt(ctx, frame.gl().map(std::convert::AsRef::as_ref));
+        }
+
         egui::CentralPanel::default().show(ctx, |ui| {
             if let Some(problem) = &self.problem {
                 ui.add_space(20.0);
@@ -309,6 +338,25 @@ impl eframe::App for Player {
             self.content_ui(ui);
         });
 
+        // A video keeps drawing: mpv decodes on its own thread and this call
+        // moves the frame it has ready into the window's texture.
+        let mut video_problem = None;
+        if let Some(Opened::Video(surface)) = self.opened.as_mut() {
+            match frame.gl().map(std::convert::AsRef::as_ref) {
+                Some(gl) => {
+                    if let Err(error) = surface.paint(gl) {
+                        video_problem = Some(format!("The video stopped: {error}"));
+                    }
+                }
+                None => video_problem = Some("This window has no drawing surface.".to_string()),
+            }
+            ctx.request_repaint();
+        }
+        if let Some(problem) = video_problem {
+            self.opened = None;
+            self.error = problem;
+        }
+
         if self.unlocked {
             if !self.grown {
                 self.grown = true;
@@ -320,7 +368,7 @@ impl eframe::App for Player {
 }
 
 impl Player {
-    fn activation_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn activation_ui(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
         let prompt = self
             .metadata
             .as_ref()
@@ -357,7 +405,7 @@ impl Player {
                 .desired_width(f32::INFINITY),
         );
         if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-            self.attempt(ctx);
+            self.pending_unlock = true;
         }
 
         if !self.error.is_empty() {
@@ -367,7 +415,9 @@ impl Player {
 
         ui.add_space(12.0);
         if ui.button("UNLOCK AND OPEN").clicked() {
-            self.attempt(ctx);
+            // The GL context only exists while a frame is being built, so the
+            // click is remembered and the unlock happens there.
+            self.pending_unlock = true;
         }
     }
 
@@ -410,18 +460,22 @@ impl Player {
                     }
                 }
             }
-            Some(Opened::Video(stream)) => {
-                // The loopback server keeps the bytes in memory, but the picture
-                // is not drawn by this window yet. The owner ruled out handing the
-                // stream to the system player: that would expose the local address
-                // and put the video outside the capture shield and the watermark
-                // (ADR-0012). Until the in-window engine lands, say so plainly.
-                let _ = stream;
-                ui.add_space(20.0);
-                ui.label(shape(
-                    "الفيديو جوه النافذة في النسخة الجاية. مش هيتم فتحه في مشغل النظام عشان ما يخرجش عن الحماية.",
-                ));
-                ui.label("In-window video playback arrives with the video engine.");
+            Some(Opened::Video(surface)) => {
+                // The picture is drawn by mpv into a framebuffer this window
+                // owns and painted here, so the shield and the watermark sit on
+                // top of it and no other window ever shows it (ADR-0012).
+                let available = ui.available_size();
+                ui.add(egui::Image::new(surface.texture()).max_size(available));
+                ui.horizontal(|ui| {
+                    let label = if self.paused { "Play" } else { "Pause" };
+                    if ui.button(label).clicked() {
+                        self.paused = !self.paused;
+                        if let Some(Opened::Video(surface)) = self.opened.as_ref() {
+                            let _ = surface.set_paused(self.paused);
+                        }
+                    }
+                    ui.label("Audio plays in this window's process. Nothing opens outside it.");
+                });
             }
             Some(Opened::Unsupported(message)) => {
                 ui.add_space(20.0);

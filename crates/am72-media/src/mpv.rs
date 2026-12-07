@@ -65,7 +65,7 @@ const RENDER_API_TYPE_OPENGL: &[u8] = b"opengl\0";
 
 /// An initialised mpv handle.
 pub struct Engine {
-    bindings: Bindings,
+    bindings: std::sync::Arc<Bindings>,
     handle: *mut std::ffi::c_void,
 }
 
@@ -161,7 +161,7 @@ impl Engine {
             if handle.is_null() {
                 return Err(unavailable().with_detail("mpv_create returned null"));
             }
-            let engine = Engine { bindings, handle };
+            let engine = Engine { bindings: std::sync::Arc::new(bindings), handle };
             for (name, value) in options {
                 let status = engine.set_option(name, value)?;
                 if status < 0 {
@@ -219,12 +219,11 @@ impl Engine {
     pub unsafe fn renderer(
         &self,
         get_proc_address: extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
-    ) -> Result<Renderer<'_>, Am72Error> {
+        get_proc_address_ctx: *mut c_void,
+    ) -> Result<Renderer, Am72Error> {
         let unavailable = || Am72Error::error(Code::RuntimeUnavailable);
-        let mut init = OpenGlInitParams {
-            get_proc_address: Some(get_proc_address),
-            get_proc_address_ctx: std::ptr::null_mut(),
-        };
+        let mut init =
+            OpenGlInitParams { get_proc_address: Some(get_proc_address), get_proc_address_ctx };
         let mut api_type = RENDER_API_TYPE_OPENGL.as_ptr() as *mut c_void;
         let mut params = [
             MpvRenderParam {
@@ -246,7 +245,7 @@ impl Engine {
         if status < 0 || context.is_null() {
             return Err(unavailable().with_detail(format!("mpv_render_context_create: {status}")));
         }
-        Ok(Renderer { context, bindings: &self.bindings })
+        Ok(Renderer { context, bindings: std::sync::Arc::clone(&self.bindings) })
     }
 
     /// mpv's client API version, packed as major << 16 | minor.
@@ -258,18 +257,18 @@ impl Engine {
 
 /// mpv's render context: draws one video frame into a framebuffer we own, so the
 /// picture lands inside our window and never in a window of mpv's own.
-pub struct Renderer<'a> {
+pub struct Renderer {
     context: *mut c_void,
-    bindings: &'a Bindings,
+    bindings: std::sync::Arc<Bindings>,
 }
 
-impl std::fmt::Debug for Renderer<'_> {
+impl std::fmt::Debug for Renderer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Renderer").finish_non_exhaustive()
     }
 }
 
-impl Renderer<'_> {
+impl Renderer {
     /// Ask mpv to wake the host when a new frame is ready. The callback runs on
     /// an mpv thread, so it must only signal, never touch the UI.
     ///
@@ -321,7 +320,7 @@ impl Renderer<'_> {
     }
 }
 
-impl Drop for Renderer<'_> {
+impl Drop for Renderer {
     fn drop(&mut self) {
         // SAFETY: the context came from mpv_render_context_create and is freed once.
         unsafe { (self.bindings.render_context_free)(self.context) }

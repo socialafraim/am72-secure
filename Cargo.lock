@@ -183,6 +183,7 @@ dependencies = [
  "arboard",
  "eframe",
  "image",
+ "libloading",
  "raw-window-handle",
  "sha2",
 ]

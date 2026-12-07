@@ -3,12 +3,16 @@
 //! it as a package and it asks for the activation code, then opens the content
 //! from memory.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
-#![forbid(unsafe_code)]
+// The window's video surface talks to OpenGL directly; that one module allows
+// unsafe for the duration of a GL call. Everything else stays denied.
+#![deny(unsafe_code)]
 
 #[cfg(windows)]
 mod player;
 #[cfg(windows)]
 mod plays;
+#[cfg(windows)]
+mod video_surface;
 
 #[cfg(windows)]
 fn main() -> eframe::Result<()> {
