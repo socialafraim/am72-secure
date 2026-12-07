@@ -81,7 +81,7 @@ pub fn ensure_pdfium() -> Result<PathBuf, Am72Error> {
 
 /// `SetDllDirectoryW`: look in the runtime folder before anywhere else.
 #[allow(unsafe_code)]
-fn put_on_dll_path(dir: &Path) -> Result<(), Am72Error> {
+pub(crate) fn put_on_dll_path(dir: &Path) -> Result<(), Am72Error> {
     use std::os::windows::ffi::OsStrExt;
     let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     // SAFETY: `wide` is a NUL-terminated UTF-16 string that outlives the call.

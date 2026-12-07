@@ -7,6 +7,8 @@
 
 #[cfg(windows)]
 pub mod pdf;
+#[cfg(windows)]
+pub mod video;
 
 use am72_core::{Am72Error, Code};
 
