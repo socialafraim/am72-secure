@@ -125,3 +125,65 @@ pub fn page_count(pdf: &[u8]) -> Result<usize, Am72Error> {
         .map_err(|_| Am72Error::error(Code::PackageDamaged))?;
     Ok(document.pages().len() as usize)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A one-page PDF with a black square in the middle, assembled by hand so
+    /// the test needs no fixture file and nothing from the disk.
+    fn tiny_pdf() -> Vec<u8> {
+        let content = "0 0 0 rg 40 40 120 120 re f\n";
+        let objects = [
+            String::from("<</Type/Catalog/Pages 2 0 R>>"),
+            String::from("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+            String::from(
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R/Resources<<>>>>",
+            ),
+            format!("<</Length {}>>\nstream\n{}endstream", content.len(), content),
+        ];
+
+        let mut out = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.push_str(&format!("{} 0 obj\n{}\nendobj\n", index + 1, body));
+        }
+        let xref_at = out.len();
+        out.push_str(&format!("xref\n0 {}\n", objects.len() + 1));
+        out.push_str("0000000000 65535 f \n");
+        for offset in &offsets {
+            out.push_str(&format!("{offset:010} 00000 n \n"));
+        }
+        out.push_str(&format!(
+            "trailer\n<</Size {}/Root 1 0 R>>\nstartxref\n{xref_at}\n%%EOF\n",
+            objects.len() + 1
+        ));
+        out.into_bytes()
+    }
+
+    #[test]
+    fn the_engine_unpacks_once_into_the_runtime_folder() -> Result<(), Box<dyn std::error::Error>> {
+        let dll = ensure_pdfium()?;
+        assert!(dll.starts_with(runtime_dir()), "unpacked outside the runtime folder: {dll:?}");
+        let on_disk = std::fs::read(&dll)?;
+        assert_eq!(sha256_hex(&on_disk), PDFIUM_SHA256);
+        Ok(())
+    }
+
+    #[test]
+    fn a_real_pdf_page_renders_from_memory() -> Result<(), Box<dyn std::error::Error>> {
+        let pdf = tiny_pdf();
+        assert_eq!(page_count(&pdf)?, 1);
+
+        let page = render_page(&pdf, 0, 200)?;
+        assert!(page.width > 0 && page.height > 0);
+        assert_eq!(page.rgba.len(), (page.width * page.height * 4) as usize);
+
+        // The black square has to reach the pixels; a blank page would mean the
+        // engine loaded but drew nothing.
+        let dark = page.rgba.chunks(4).any(|p| p[0] < 64 && p[1] < 64 && p[2] < 64);
+        assert!(dark, "the page came back without the black square drawn on it");
+        Ok(())
+    }
+}
