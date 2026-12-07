@@ -292,21 +292,9 @@ impl Studio {
             self.fail("Type the master password first: every file is protected with it.");
             return;
         }
-        let mut done = 0usize;
-        let mut first_error: Option<String> = None;
-        for path in paths {
-            match protect_file(
-                &path, &self.master_password, self.binding, &self.watermark_text,
-                &self.prompt_message, None,
-            ) {
-                Ok(_) => done += 1,
-                Err(message) => {
-                    if first_error.is_none() {
-                        first_error = Some(format!("{}: {message}", path.display()));
-                    }
-                }
-            }
-        }
+        let (done, first_error) = protect_many(
+            &paths, &self.master_password, self.binding, &self.watermark_text, &self.prompt_message,
+        );
         match first_error {
             None => self.ok(&format!("Protected {done} files, each next to its original.")),
             Some(message) => {
@@ -423,6 +411,29 @@ fn protect_file(
     Ok(written)
 }
 
+/// Protect every file in a batch, reporting how many worked and the first failure.
+fn protect_many(
+    paths: &[PathBuf],
+    master_password: &str,
+    binding: Binding,
+    watermark_text: &str,
+    prompt_message: &str,
+) -> (usize, Option<String>) {
+    let mut done = 0usize;
+    let mut first_error = None;
+    for path in paths {
+        match protect_file(path, master_password, binding, watermark_text, prompt_message, None) {
+            Ok(_) => done += 1,
+            Err(message) => {
+                if first_error.is_none() {
+                    first_error = Some(format!("{}: {message}", path.display()));
+                }
+            }
+        }
+    }
+    (done, first_error)
+}
+
 /// The player binary that every protected file carries.
 ///
 /// It is embedded in the studio at build time (see `build.rs`), so pressing
@@ -471,6 +482,73 @@ mod tests {
         for binding in [Binding::Device, Binding::AnyDevice, Binding::ExeOnly] {
             assert!(!binding_label(binding).is_empty());
         }
+    }
+
+    #[test]
+    fn the_restore_tab_gives_the_original_bytes_back() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("am72-restore-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let content = dir.join("lecture.pdf");
+        let original = b"%PDF-1.4 the bytes the owner wants back".to_vec();
+        std::fs::write(&content, &original)?;
+
+        let written = protect_file(
+            &content,
+            "restore password",
+            Binding::Device,
+            "watermark",
+            "prompt",
+            None,
+        )
+        .map_err(|message| format!("protect: {message}"))?;
+        let package = std::fs::read(&written)?;
+
+        // The Restore tab path.
+        let opened = am72_packager::restore_with_master_password(&package, "restore password")
+            .map_err(|error| format!("restore: {:?}", error.code()))?;
+        assert_eq!(opened.plaintext, original);
+        assert_eq!(opened.metadata.filename, "lecture.pdf");
+
+        // A wrong master password must refuse rather than hand back rubbish.
+        let refused = am72_packager::restore_with_master_password(&package, "not the password");
+        assert!(refused.is_err(), "restore accepted the wrong master password");
+
+        std::fs::remove_dir_all(&dir).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn the_batch_button_protects_every_file() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("am72-batch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let mut paths = Vec::new();
+        for index in 0..3 {
+            let path = dir.join(format!("lesson-{index}.txt"));
+            std::fs::write(&path, format!("lesson number {index}"))?;
+            paths.push(path);
+        }
+        // One path that cannot be protected, to prove the batch reports it.
+        paths.push(dir.join("missing.txt"));
+
+        let (done, first_error) =
+            protect_many(&paths, "batch password", Binding::AnyDevice, "watermark", "prompt");
+        assert_eq!(done, 3, "three files should have been protected");
+        assert!(first_error.is_some(), "the missing file should be reported");
+
+        for path in &paths[..3] {
+            let protected = path.with_file_name(format!(
+                "{}_protected.exe",
+                path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
+            ));
+            assert!(protected.is_file(), "missing output for {}", path.display());
+            let package = std::fs::read(&protected)?;
+            let opened = am72_packager::restore_with_master_password(&package, "batch password")?;
+            let expected = std::fs::read(path)?;
+            assert_eq!(opened.plaintext, expected);
+        }
+
+        std::fs::remove_dir_all(&dir).ok();
+        Ok(())
     }
 
     #[test]
