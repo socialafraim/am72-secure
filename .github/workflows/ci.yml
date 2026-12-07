@@ -3,6 +3,7 @@ name: ci
 on:
   push:
     branches: [main, "work/**"]
+    tags: ["v*"]
   pull_request:
 
 jobs:
@@ -98,3 +99,35 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$status"
+
+  # A tag builds the same three files and attaches them to a public release, so
+  # the owner can download them from a plain link without signing in to GitHub.
+  release:
+    needs: windows
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: am72-windows
+          path: dist
+      - name: list what will be attached
+        run: ls -l dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: AM72 Secure ${{ github.ref_name }}
+          generate_release_notes: true
+          body: |
+            Windows build of AM72 Secure.
+
+            - `am72-studio.exe` - the studio: pick a file, set the master password,
+              encrypt and pack it, then mint a licence code.
+            - `am72-player.exe` - the player template, kept here for reference.
+            - `note_protected.exe` - a real protected file built during this run,
+              to try the activation window end to end.
+
+            These are unsigned builds (ADR-0008), so Windows will warn before it
+            runs them. Nothing here has been checked on a real desktop yet.
+          files: dist/*
