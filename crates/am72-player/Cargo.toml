@@ -20,6 +20,7 @@ am72-shield = { path = "../am72-shield" }
 am72-media = { path = "../am72-media" }
 am72-stream = { path = "../am72-stream" }
 sha2 = "0.10"
+obfstr = "0.4"
 
 # The player is a Windows desktop application; the GUI stack is only pulled in
 # for Windows so the rest of the workspace keeps building anywhere.

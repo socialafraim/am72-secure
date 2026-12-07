@@ -32,6 +32,8 @@ pub struct PackageRequest {
     pub binding: Binding,
     /// The owner's master password.
     pub master_password: String,
+    /// Draw the watermark at all. Off means the text is ignored.
+    pub watermark_enabled: bool,
     /// Text drawn over the content while it plays; empty turns the watermark off.
     pub watermark_text: String,
     /// The sentence the activation window shows the recipient.
@@ -55,7 +57,8 @@ pub fn build_package(request: &PackageRequest) -> Result<Vec<u8>, Am72Error> {
         if request.created_ts == 0 { am72_crypto::unix_secs_now() } else { request.created_ts };
 
     let mut metadata = Metadata::new(&request.filename, &request.ext, request.binding);
-    metadata.watermark_enabled = !request.watermark_text.trim().is_empty();
+    metadata.watermark_enabled =
+        request.watermark_enabled && !request.watermark_text.trim().is_empty();
     metadata.watermark_text = request.watermark_text.clone();
     metadata.prompt_message = request.prompt_message.clone();
     metadata.block_recorders = request.block_recorders;
@@ -215,6 +218,7 @@ mod tests {
             ext: "mp4".to_string(),
             binding,
             master_password: "owner master password".to_string(),
+            watermark_enabled: true,
             watermark_text: String::new(),
             prompt_message: String::new(),
             block_recorders: true,
@@ -313,6 +317,7 @@ mod tests {
             ext: "txt".to_string(),
             binding: Binding::AnyDevice,
             master_password: "ci master password".to_string(),
+            watermark_enabled: true,
             watermark_text: String::new(),
             prompt_message: String::new(),
             block_recorders: true,

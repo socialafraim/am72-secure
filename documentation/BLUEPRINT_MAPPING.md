@@ -42,3 +42,21 @@ with AES-256-GCM under a key derived from the same auth secret, appended as a
 third field, and the signature covers `target|expiry|blob`. A code minted with no
 claims is byte-identical in shape to the blueprint's, so codes already issued to
 students keep working and simply carry no student and no play limit.
+
+## Aligning with the owner's encyclopedia (2026-12-08)
+
+Where the encyclopedia and this build differed and nothing the owner decided later
+was at stake, the build follows the encyclopedia: the activation window is titled
+"Playback password authentication" with a scrollable prompt box, Machine ID and
+Playback Password fields, a "Remember playback password" box (off by default) and
+OK/Cancel; the studio's tabs are Encrypt Files / Advance Setting / Create Playback
+Password / Restore Encrypted Files, with the watermark, the recorder block and the
+prompt message moved to Advance Setting; the watermark text understands
+{MACHINE_ID}; the licence state lives in %LOCALAPPDATA%\UDRM_Licenses; the release
+profile is opt-level=z, LTO, one codegen unit, panic=abort, stripped; and the
+player's own paths go through obfstr.
+
+Still deliberately different: the activation code payload (the encyclopedia puts the
+student name in the clear in the code; this build encrypts it), and the player is
+45 MB because libmpv is embedded, against the encyclopedia's 3-6 MB stub - that is
+the owner's in-window video decision, not a drift.

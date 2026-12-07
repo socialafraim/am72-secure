@@ -34,3 +34,12 @@ missing_debug_implementations = "warn"
 [workspace.lints.clippy]
 unwrap_used = "warn"
 expect_used = "warn"
+
+# The owner's document asks for the smallest, hardest-to-read binary: whole
+# program optimisation, one codegen unit, no unwind tables, no symbol names.
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

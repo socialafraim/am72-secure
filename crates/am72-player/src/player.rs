@@ -26,7 +26,11 @@ pub fn run() -> eframe::Result<()> {
             .with_min_inner_size([440.0, 320.0]),
         ..Default::default()
     };
-    eframe::run_native("AM72 Player", options, Box::new(|cc| Ok(Box::new(Player::new(cc)))))
+    eframe::run_native(
+        "Playback password authentication",
+        options,
+        Box::new(|cc| Ok(Box::new(Player::new(cc)))),
+    )
 }
 
 enum Opened {
@@ -53,6 +57,7 @@ struct Player {
     shield_applied: bool,
     pending_unlock: bool,
     paused: bool,
+    remember: bool,
     grown: bool,
     recorder: Arc<AtomicBool>,
 }
@@ -113,6 +118,7 @@ impl Player {
             shield_applied: false,
             pending_unlock: false,
             paused: false,
+            remember: false,
             grown: false,
             recorder,
         };
@@ -123,6 +129,7 @@ impl Player {
             player.unlock(&cc.egui_ctx, None);
         } else if let Some(code) = player.cached_code() {
             player.code_input = code;
+            player.remember = true;
             player.attempt(&cc.egui_ctx, None);
         }
         player
@@ -145,6 +152,7 @@ impl Player {
             shield_applied: false,
             pending_unlock: false,
             paused: false,
+            remember: false,
             grown: false,
             recorder: Arc::new(AtomicBool::new(false)),
         }
@@ -206,7 +214,11 @@ impl Player {
         }
 
         self.claims = claims;
-        self.save_cached_code();
+        if self.remember {
+            self.save_cached_code();
+        } else {
+            self.forget_cached_code();
+        }
         self.unlock(ctx, gl);
     }
 
@@ -284,6 +296,10 @@ impl Player {
         std::fs::read_to_string(self.cache_path()).ok().map(|code| code.trim().to_string())
     }
 
+    fn forget_cached_code(&self) {
+        let _ = std::fs::remove_file(self.cache_path());
+    }
+
     fn save_cached_code(&self) {
         let path = self.cache_path();
         if let Some(parent) = path.parent() {
@@ -326,7 +342,7 @@ impl eframe::App for Player {
         egui::CentralPanel::default().show(ctx, |ui| {
             if let Some(problem) = &self.problem {
                 ui.add_space(20.0);
-                ui.heading("AM72 Player");
+                ui.heading("Playback password authentication");
                 ui.label(shape(problem));
                 return;
             }
@@ -377,36 +393,48 @@ impl Player {
         let filename =
             self.metadata.as_ref().map(|metadata| metadata.filename.clone()).unwrap_or_default();
 
-        ui.add_space(14.0);
-        ui.heading("Protected content");
-        ui.label(shape(&filename));
         ui.add_space(10.0);
-        if !prompt.is_empty() {
-            ui.group(|ui| {
-                ui.label(shape(&prompt));
+        ui.label(egui::RichText::new(shape(&filename)).weak());
+        ui.add_space(6.0);
+        // The teacher's message sits in a scrollable box: it can be long, and it
+        // carries the WhatsApp number a student needs when the password fails.
+        egui::Frame::group(ui.style()).inner_margin(10.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.set_min_height(110.0);
+                if prompt.is_empty() {
+                    ui.label("Paste the playback password you were given.");
+                } else {
+                    for line in prompt.lines() {
+                        ui.label(shape(line));
+                    }
+                }
             });
-        }
-        ui.add_space(12.0);
+        });
+        ui.add_space(10.0);
 
-        ui.label(egui::RichText::new("This machine").strong());
         ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Machine ID:").strong());
             let mut shown = self.machine_tag.clone();
-            ui.add(egui::TextEdit::singleline(&mut shown).desired_width(280.0).interactive(false));
+            ui.add(egui::TextEdit::singleline(&mut shown).desired_width(270.0).interactive(false));
             if ui.button("Copy").clicked() {
                 copy_to_clipboard(&self.machine_tag);
             }
         });
 
-        ui.add_space(10.0);
-        ui.label(egui::RichText::new("Activation code").strong());
-        let response = ui.add(
-            egui::TextEdit::singleline(&mut self.code_input)
-                .hint_text("Paste the code you were given")
-                .desired_width(f32::INFINITY),
-        );
-        if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-            self.pending_unlock = true;
-        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Playback Password:").strong());
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.code_input)
+                    .hint_text("paste the password here")
+                    .desired_width(310.0),
+            );
+            if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                self.pending_unlock = true;
+            }
+        });
+        ui.checkbox(&mut self.remember, "Remember playback password");
 
         if !self.error.is_empty() {
             ui.add_space(8.0);
@@ -414,11 +442,16 @@ impl Player {
         }
 
         ui.add_space(12.0);
-        if ui.button("UNLOCK AND OPEN").clicked() {
-            // The GL context only exists while a frame is being built, so the
-            // click is remembered and the unlock happens there.
-            self.pending_unlock = true;
-        }
+        ui.horizontal(|ui| {
+            if ui.add_sized([90.0, 30.0], egui::Button::new("OK")).clicked() {
+                // The GL context only exists while a frame is being built, so the
+                // click is remembered and the unlock happens there.
+                self.pending_unlock = true;
+            }
+            if ui.add_sized([90.0, 30.0], egui::Button::new("Cancel")).clicked() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        });
     }
 
     fn content_ui(&mut self, ui: &mut egui::Ui) {
@@ -494,7 +527,7 @@ impl Player {
             .metadata
             .as_ref()
             .filter(|metadata| metadata.watermark_enabled)
-            .map(|metadata| metadata.watermark_text.clone())
+            .map(|metadata| metadata.watermark_text.replace("{MACHINE_ID}", &self.machine_tag))
             .unwrap_or_default();
         // The student's own label rides along, so a screen recording shows whose
         // code was used even when the general watermark is empty.
@@ -552,12 +585,12 @@ fn copy_to_clipboard(text: &str) {
 
 fn cache_dir() -> PathBuf {
     let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(base).join("AM72").join("licences")
+    PathBuf::from(base).join(obfstr::obfstr!("UDRM_Licenses"))
 }
 
 fn clock_file_path() -> PathBuf {
     let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(base).join("AM72").join("clock.state")
+    PathBuf::from(base).join(obfstr::obfstr!("UDRM_Licenses")).join(obfstr::obfstr!("clock.state"))
 }
 
 fn hex(bytes: &[u8]) -> String {

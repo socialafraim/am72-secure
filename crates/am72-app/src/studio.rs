@@ -29,15 +29,18 @@ pub fn run() -> eframe::Result<()> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Protect,
-    Restore,
+    Advance,
     Code,
+    Restore,
 }
 
 struct Studio {
     content_path: String,
     output_path: String,
     master_password: String,
+    watermark_enabled: bool,
     watermark_text: String,
+    block_recorders: bool,
     prompt_message: String,
     binding: Binding,
     expiry: String,
@@ -69,7 +72,9 @@ impl Studio {
             content_path: String::new(),
             output_path: String::new(),
             master_password: String::new(),
-            watermark_text: String::new(),
+            watermark_enabled: true,
+            watermark_text: String::from("Machine ID: {MACHINE_ID}"),
+            block_recorders: true,
             prompt_message: String::from("Paste the activation code you were given."),
             binding: Binding::Device,
             expiry: String::new(),
@@ -96,14 +101,8 @@ impl Studio {
         } else {
             Some(PathBuf::from(self.output_path.trim()))
         };
-        match protect_file(
-            &content_path,
-            &self.master_password,
-            self.binding,
-            &self.watermark_text,
-            &self.prompt_message,
-            output.as_deref(),
-        ) {
+        let settings = self.settings();
+        match protect_file(&content_path, &settings, output.as_deref()) {
             Ok(written) => {
                 self.output_path = written.to_string_lossy().to_string();
                 let size = std::fs::metadata(&written).map(|meta| meta.len()).unwrap_or(0);
@@ -164,6 +163,18 @@ impl Studio {
         self.code_key.trim().to_string()
     }
 
+    /// What the Encrypt tab and the Advance Setting tab together describe.
+    fn settings(&self) -> ProtectSettings<'_> {
+        ProtectSettings {
+            password: &self.master_password,
+            binding: self.binding,
+            watermark_enabled: self.watermark_enabled,
+            watermark_text: &self.watermark_text,
+            prompt_message: &self.prompt_message,
+            block_recorders: self.block_recorders,
+        }
+    }
+
     fn fail(&mut self, message: &str) {
         self.status = Status::Failed(message.to_string());
     }
@@ -183,16 +194,34 @@ impl eframe::App for Studio {
                 am72_core::version_string()
             ));
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.tab, Tab::Protect, "Protect a file");
-                ui.selectable_value(&mut self.tab, Tab::Restore, "Restore a file");
-                ui.selectable_value(&mut self.tab, Tab::Code, "Activation code");
+                ui.selectable_value(
+                    &mut self.tab,
+                    Tab::Protect,
+                    bilingual("Encrypt Files", "تشفير الملفات"),
+                );
+                ui.selectable_value(
+                    &mut self.tab,
+                    Tab::Advance,
+                    bilingual("Advance Setting", "إعدادات متقدمة"),
+                );
+                ui.selectable_value(
+                    &mut self.tab,
+                    Tab::Code,
+                    bilingual("Create Playback Password", "إنشاء كلمة تشغيل"),
+                );
+                ui.selectable_value(
+                    &mut self.tab,
+                    Tab::Restore,
+                    bilingual("Restore Encrypted Files", "استعادة الملفات"),
+                );
             });
             ui.separator();
 
             match self.tab {
                 Tab::Protect => self.protect_ui(ui),
-                Tab::Restore => self.restore_ui(ui),
+                Tab::Advance => self.advance_ui(ui),
                 Tab::Code => self.code_ui(ui),
+                Tab::Restore => self.restore_ui(ui),
             }
 
             ui.add_space(8.0);
@@ -215,7 +244,7 @@ impl Studio {
     fn protect_ui(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         ui.group(|ui| {
-            ui.label(egui::RichText::new("1. Files").strong());
+            ui.label(egui::RichText::new(bilingual("Encrypt Files", "تشفير الملفات")).strong());
             field(
                 ui, "File to protect", &mut self.content_path,
                 "any file: PDF, video, image, document",
@@ -290,7 +319,10 @@ impl Studio {
         ui.add_space(6.0);
         ui.group(|ui| {
             ui.label(egui::RichText::new("2. Protection").strong());
-            ui.label("Encryption Key (Master Password)");
+            ui.label(bilingual(
+                "Encryption Key (Master Password)",
+                "مفتاح التشفير (كلمة السر الرئيسية)",
+            ));
             ui.horizontal(|ui| {
                 let buttons = 150.0;
                 ui.add_sized(
@@ -311,7 +343,7 @@ impl Studio {
                     );
                 }
             });
-            ui.label("Binding");
+            ui.label(bilingual("Binding", "طريقة الربط"));
             egui::ComboBox::from_id_salt("binding")
                 .width(ui.available_width())
                 .selected_text(binding_label(self.binding))
@@ -320,21 +352,54 @@ impl Studio {
                         ui.selectable_value(&mut self.binding, option, binding_label(option));
                     }
                 });
-            field(
-                ui, "Watermark text", &mut self.watermark_text,
-                "drawn over the content while it plays",
+            ui.checkbox(
+                &mut self.delete_originals,
+                bilingual("Delete original files after encryption", "حذف الملفات الأصلية بعد التشفير"),
             );
-            field(
-                ui, "Activation prompt", &mut self.prompt_message, "the sentence the student sees",
-            );
-            ui.checkbox(&mut self.delete_originals, "Delete original files after encryption");
             ui.add_space(4.0);
             if ui
-                .add_sized([ui.available_width(), 32.0], egui::Button::new("ENCRYPT AND PACKAGE"))
+                .add_sized(
+                    [ui.available_width(), 32.0],
+                    egui::Button::new(bilingual("Encrypt", "تشفير")),
+                )
                 .clicked()
             {
                 self.protect();
             }
+        });
+    }
+
+    fn advance_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        ui.group(|ui| {
+            ui.label(
+                egui::RichText::new(bilingual("Watermark & Security", "العلامة المائية والحماية"))
+                    .strong(),
+            );
+            ui.checkbox(
+                &mut self.watermark_enabled,
+                bilingual("Enable Dynamic Moving Watermark", "تشغيل العلامة المائية المتحركة"),
+            );
+            field(
+                ui, "Default watermark text:", &mut self.watermark_text,
+                "type {MACHINE_ID} to draw the student's machine id",
+            );
+            ui.checkbox(
+                &mut self.block_recorders,
+                bilingual(
+                    "Disable Screen Capture & Block Recording Software",
+                    "منع تصوير الشاشة وبرامج التسجيل",
+                ),
+            );
+            ui.add_space(6.0);
+            ui.label(bilingual(
+                "Prompt message shown in the activation window:", "رسالة التواصل التي تظهر للطالب",
+            ));
+            ui.add(
+                egui::TextEdit::multiline(&mut self.prompt_message)
+                    .desired_rows(5)
+                    .desired_width(f32::INFINITY),
+            );
         });
     }
 
@@ -344,7 +409,10 @@ impl Studio {
         }
         ui.add_space(4.0);
         ui.group(|ui| {
-            ui.label(egui::RichText::new("Activation code").strong());
+            ui.label(
+                egui::RichText::new(bilingual("Create Playback Password", "إنشاء كلمة تشغيل"))
+                    .strong(),
+            );
             ui.label(
                 "Mint a code without re-encrypting anything, so a package made earlier can still get codes.",
             );
@@ -360,20 +428,32 @@ impl Studio {
                     self.show_password = !self.show_password;
                 }
             });
-            field(ui, "Recipient HWID", &mut self.recipient_tag, "empty: this machine");
+            field(ui, "Machine ID:", &mut self.recipient_tag, "empty: this machine");
             field(
                 ui,
-                "Student name or number",
+                "Watermark display on playback (optional):",
                 &mut self.student,
-                "optional: drawn on the screen as a watermark",
+                "the student's name or number, drawn while the file plays",
             );
-            field(ui, "Expiry", &mut self.expiry, "YYYY-MM-DD, empty = lifetime");
-            field(ui, "Max play count", &mut self.max_plays, "0 or empty = unlimited");
+            field(ui, "Expiry date (YYYY-MM-DD):", &mut self.expiry, "empty = lifetime");
+            field(
+                ui,
+                "Maximum playback count (0 = unlimited):",
+                &mut self.max_plays,
+                "0 or empty = unlimited",
+            );
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if ui.add_sized([160.0, 30.0], egui::Button::new("MINT CODE")).clicked() {
+                if ui
+                    .add_sized(
+                        [180.0, 30.0],
+                        egui::Button::new(bilingual("Create Password", "إنشاء كلمة التشغيل")),
+                    )
+                    .clicked()
+                {
                     self.mint_code();
                 }
+                ui.label(egui::RichText::new("Playback Password is:").strong());
                 let mut shown = self.code.clone();
                 ui.add_sized(
                     [ui.available_width() - 80.0, 28.0],
@@ -391,7 +471,13 @@ impl Studio {
     fn restore_ui(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         ui.group(|ui| {
-            ui.label(egui::RichText::new("Restore a protected file").strong());
+            ui.label(
+                egui::RichText::new(bilingual(
+                    "Restore Encrypted Files",
+                    "استعادة الملفات المشفرة",
+                ))
+                .strong(),
+            );
             ui.label(
                 "Give back the original file from a package you made, using the same master password.",
             );
@@ -426,9 +512,8 @@ impl Studio {
             self.fail("Type the encryption key first: every file is protected with it.");
             return;
         }
-        let (done, first_error) = protect_many(
-            &paths, &self.master_password, self.binding, &self.watermark_text, &self.prompt_message,
-        );
+        let settings = self.settings();
+        let (done, first_error) = protect_many(&paths, &settings);
         let mut message = match first_error {
             None => format!("Protected {done} files, each next to its original."),
             Some(message) => format!("Protected {done} files, then stopped at {message}"),
@@ -477,6 +562,12 @@ impl Studio {
             Err(error) => self.fail(&format!("Cannot write the restored file: {error}")),
         }
     }
+}
+
+/// The document's English label with the Arabic the window already speaks beside
+/// it, shaped so the letters join the way they should.
+fn bilingual(english: &str, arabic: &str) -> String {
+    format!("{english}  ·  {}", am72_i18n::visual(arabic, am72_i18n::Direction::Rtl))
 }
 
 /// A fresh 32-character key from the system's random source: 190 bits of
@@ -532,14 +623,24 @@ fn describe(error: &Am72Error) -> String {
 /// Kept as a plain function so a Windows test can run the same code the button
 /// runs, with the embedded template and the real packager, instead of trusting
 /// that the button is wired correctly.
+struct ProtectSettings<'a> {
+    password: &'a str,
+    binding: Binding,
+    watermark_enabled: bool,
+    watermark_text: &'a str,
+    prompt_message: &'a str,
+    block_recorders: bool,
+}
+
 fn protect_file(
     content_path: &Path,
-    master_password: &str,
-    binding: Binding,
-    watermark_text: &str,
-    prompt_message: &str,
+    settings: &ProtectSettings<'_>,
     output: Option<&Path>,
 ) -> Result<PathBuf, String> {
+    let master_password = settings.password;
+    let binding = settings.binding;
+    let watermark_text = settings.watermark_text;
+    let prompt_message = settings.prompt_message;
     if !content_path.is_file() {
         return Err(String::from("Choose the file you want to protect."));
     }
@@ -567,9 +668,10 @@ fn protect_file(
         ext,
         binding,
         master_password: master_password.to_string(),
+        watermark_enabled: settings.watermark_enabled,
         watermark_text: watermark_text.to_string(),
         prompt_message: prompt_message.to_string(),
-        block_recorders: true,
+        block_recorders: settings.block_recorders,
         created_ts: 0,
     };
     let package = build_package(&request).map_err(|error| describe(&error))?;
@@ -584,17 +686,11 @@ fn protect_file(
 }
 
 /// Protect every file in a batch, reporting how many worked and the first failure.
-fn protect_many(
-    paths: &[PathBuf],
-    master_password: &str,
-    binding: Binding,
-    watermark_text: &str,
-    prompt_message: &str,
-) -> (usize, Option<String>) {
+fn protect_many(paths: &[PathBuf], settings: &ProtectSettings<'_>) -> (usize, Option<String>) {
     let mut done = 0usize;
     let mut first_error = None;
     for path in paths {
-        match protect_file(path, master_password, binding, watermark_text, prompt_message, None) {
+        match protect_file(path, settings, None) {
             Ok(_) => done += 1,
             Err(message) => {
                 if first_error.is_none() {
@@ -640,6 +736,17 @@ fn default_output_path(content: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    fn test_settings<'a>(password: &'a str, binding: Binding) -> ProtectSettings<'a> {
+        ProtectSettings {
+            password,
+            binding,
+            watermark_enabled: true,
+            watermark_text: "watermark",
+            prompt_message: "prompt",
+            block_recorders: true,
+        }
+    }
+
     use super::*;
     use am72_packager::open_package;
 
@@ -664,15 +771,9 @@ mod tests {
         let original = b"%PDF-1.4 the bytes the owner wants back".to_vec();
         std::fs::write(&content, &original)?;
 
-        let written = protect_file(
-            &content,
-            "restore password",
-            Binding::Device,
-            "watermark",
-            "prompt",
-            None,
-        )
-        .map_err(|message| format!("protect: {message}"))?;
+        let written =
+            protect_file(&content, &test_settings("restore password", Binding::Device), None)
+                .map_err(|message| format!("protect: {message}"))?;
         let package = std::fs::read(&written)?;
 
         // The Restore tab path.
@@ -703,7 +804,7 @@ mod tests {
         paths.push(dir.join("missing.txt"));
 
         let (done, first_error) =
-            protect_many(&paths, "batch password", Binding::AnyDevice, "watermark", "prompt");
+            protect_many(&paths, &test_settings("batch password", Binding::AnyDevice));
         assert_eq!(done, 3, "three files should have been protected");
         assert!(first_error.is_some(), "the missing file should be reported");
 
@@ -739,10 +840,7 @@ mod tests {
 
         let written = protect_file(
             &content,
-            "owner master password",
-            Binding::AnyDevice,
-            "AM72 watermark",
-            "Paste the activation code you were given.",
+            &test_settings("owner master password", Binding::AnyDevice),
             None,
         )
         .map_err(|message| format!("protect: {message}"))?;
