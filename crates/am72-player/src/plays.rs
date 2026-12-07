@@ -15,9 +15,6 @@ use sha2::{Digest, Sha256};
 /// Returns the number of plays used, counting this one. `max_plays` of zero
 /// means unlimited, and nothing is written.
 pub fn register_play(code: &str, max_plays: u32) -> Result<u32, Am72Error> {
-    if max_plays == 0 {
-        return Ok(0);
-    }
     let base = match std::env::var("LOCALAPPDATA") {
         Ok(dir) if !dir.trim().is_empty() => PathBuf::from(dir).join("UDRM_Runtime").join("plays"),
         _ => std::env::temp_dir().join("UDRM_Runtime").join("plays"),
@@ -27,6 +24,9 @@ pub fn register_play(code: &str, max_plays: u32) -> Result<u32, Am72Error> {
 
 /// The same count against an explicit directory, so a test can watch it work.
 pub fn register_in(base: &Path, code: &str, max_plays: u32) -> Result<u32, Am72Error> {
+    if max_plays == 0 {
+        return Ok(0);
+    }
     std::fs::create_dir_all(base).map_err(|error| {
         Am72Error::error(Code::RuntimeUnavailable).with_detail(format!("plays dir: {error}"))
     })?;
