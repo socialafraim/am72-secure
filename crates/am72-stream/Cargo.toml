@@ -1,0 +1,16 @@
+[package]
+name = "am72-stream"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+am72-core = { path = "../am72-core" }
+tiny_http = "0.12"
+rand = "0.8"
+
+[lints]
+workspace = true
