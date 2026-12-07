@@ -1,0 +1,10 @@
+/target
+**/*.am72ks
+**/*.am72pkg
+**/*.db
+**/*.db-wal
+**/*.db-shm
+*.exe
+*.pdb
+/backup
+/logs

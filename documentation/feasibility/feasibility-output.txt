@@ -1,0 +1,40 @@
+========================================================================
+AM72 Secure - Phase 0 feasibility spike
+========================================================================
+
+owner verification key (SPKI DER, embedded in every package): 91 bytes
+Machine ID: 040G-726H-EG3C-XMA0-831X-KYW4-VN72-M462-GNH3-9BPK-5ZFY-XWZM-J2YP-5V7Q-BJXG
+Machine ID length: 74 chars (60 payload chars + 14 separators)
+owner recovered device public key from Machine ID: 65 bytes uncompressed
+
+encrypted 3 MiB in 49 chunks -> 3.0 MiB (overhead 784 bytes) in 5.0 ms
+
+Playback Password: 522 chars, 105 groups of 4
+first 40 chars: 040G-0000-0004-RRQG-CMFA-03RE-5JA5-A3NW-...
+binary token size: 261 bytes (header 8 + policy 76 + enc 65 + wrapped CEK 48 + signature 64)
+owner issuance time (single token): 6.14 ms
+player validation + CEK unwrap: 0.59 ms, CEK match: True
+decrypt 3 MiB: 4.2 ms, plaintext match: True
+
+------------------------------------------------------------------------
+negative tests (each must be rejected)
+------------------------------------------------------------------------
+PASS  token presented on a different device: rejected (ValueError: token: issued for another device)
+PASS  tampered token: rejected (InvalidSignature: )
+PASS  token for another package: rejected (ValueError: token: issued for another package)
+PASS  expired token: rejected (ValueError: token: expired)
+PASS  token signed by a different owner key: rejected (InvalidSignature: )
+PASS  token with a wrapped CEK from another content: accepted by design (policy binding is what separates them; the CEK is opaque)
+PASS  reordered chunks: rejected (InvalidTag: )
+PASS  truncated payload: rejected (InvalidTag: )
+PASS  modified payload: rejected (InvalidTag: )
+
+------------------------------------------------------------------------
+throughput check (64 MiB, indicative only - this box is not the target)
+------------------------------------------------------------------------
+encrypt: 655 MiB/s   decrypt: 739 MiB/s
+integrity ok: True; peak memory held ~ one 64 KiB chunk + 1 chunk of output
+
+========================================================================
+VERDICT: workflow is feasible. Sizes and timings above are the design's.
+========================================================================

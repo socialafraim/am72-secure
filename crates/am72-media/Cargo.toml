@@ -1,0 +1,9 @@
+[package]
+name = "am72-media"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+am72-core = { path = "../am72-core" }

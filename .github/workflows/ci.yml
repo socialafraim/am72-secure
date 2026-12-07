@@ -1,0 +1,31 @@
+name: ci
+
+on:
+  push:
+    branches: [main, "work/**"]
+  pull_request:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: format
+        run: cargo fmt --all -- --check
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: test
+        run: cargo test --workspace --locked
+      - name: dependency graph (the player must not link the owner keystore)
+        shell: bash
+        run: |
+          cargo tree -p am72-player -e normal --prefix none > tree.txt
+          if grep -qE '^(am72-keystore|am72-store) ' tree.txt; then
+            echo "player must not depend on am72-keystore or am72-store"; exit 1
+          fi
+      - name: licences and advisories
+        uses: EmbarkStudios/cargo-deny-action@v2

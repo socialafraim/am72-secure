@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/am72-core",
+    "crates/am72-i18n",
+    "crates/am72-crypto",
+    "crates/am72-token",
+    "crates/am72-machine-id",
+    "crates/am72-package",
+    "crates/am72-keystore",
+    "crates/am72-store",
+    "crates/am72-media",
+    "crates/am72-ui",
+    "crates/am72-app",
+    "crates/am72-player",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+license = "GPL-3.0-only"
+authors = ["Afraim Malak"]
+repository = "https://github.com/Afraim72/am72-secure"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
