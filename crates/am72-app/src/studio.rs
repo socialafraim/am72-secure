@@ -27,7 +27,6 @@ pub fn run() -> eframe::Result<()> {
 }
 
 struct Studio {
-    stub_path: String,
     content_path: String,
     output_path: String,
     master_password: String,
@@ -50,9 +49,7 @@ enum Status {
 impl Studio {
     fn new() -> Self {
         let machine_tag = am72_machine_id::tag().unwrap_or_else(|_| String::from("(unavailable)"));
-        let stub = default_stub_path();
         Self {
-            stub_path: stub.to_string_lossy().to_string(),
             content_path: String::new(),
             output_path: String::new(),
             master_password: String::new(),
@@ -68,12 +65,7 @@ impl Studio {
     }
 
     fn protect(&mut self) {
-        let stub_path = PathBuf::from(self.stub_path.trim());
         let content_path = PathBuf::from(self.content_path.trim());
-        if !stub_path.is_file() {
-            self.fail("The stub player path is not a file.");
-            return;
-        }
         if !content_path.is_file() {
             self.fail("Choose the file you want to protect.");
             return;
@@ -83,10 +75,10 @@ impl Studio {
             return;
         }
 
-        let stub = match std::fs::read(&stub_path) {
+        let stub = match player_template() {
             Ok(bytes) => bytes,
-            Err(error) => {
-                self.fail(&format!("Cannot read the stub player: {error}"));
+            Err(message) => {
+                self.fail(&message);
                 return;
             }
         };
@@ -185,21 +177,6 @@ impl eframe::App for Studio {
 
             ui.group(|ui| {
                 ui.label("1. Files");
-                ui.horizontal(|ui| {
-                    ui.label("Stub player");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.stub_path)
-                            .desired_width(460.0)
-                            .hint_text("stub_player.exe"),
-                    );
-                    if ui.button("Browse").clicked() {
-                        if let Some(path) =
-                            rfd::FileDialog::new().add_filter("executable", &["exe"]).pick_file()
-                        {
-                            self.stub_path = path.to_string_lossy().to_string();
-                        }
-                    }
-                });
                 ui.horizontal(|ui| {
                     ui.label("File to protect");
                     ui.add(
@@ -340,12 +317,27 @@ fn describe(error: &Am72Error) -> String {
     }
 }
 
-fn default_stub_path() -> PathBuf {
-    std::env::current_exe()
+/// The player binary that every protected file carries.
+///
+/// It is embedded in the studio at build time (see `build.rs`), so pressing
+/// ENCRYPT works on a clean machine with nothing else installed. A developer
+/// build without one falls back to a player file sitting next to the studio.
+fn player_template() -> Result<Vec<u8>, String> {
+    const EMBEDDED: &[u8] = include_bytes!(env!("AM72_EMBEDDED_PLAYER"));
+    if !EMBEDDED.is_empty() {
+        return Ok(EMBEDDED.to_vec());
+    }
+    let sibling = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
-        .map(|dir| dir.join("stub_player.exe"))
-        .unwrap_or_else(|| PathBuf::from("stub_player.exe"))
+        .map(|dir| dir.join("am72-player.exe"))
+        .unwrap_or_else(|| PathBuf::from("am72-player.exe"));
+    std::fs::read(&sibling).map_err(|error| {
+        format!(
+            "This studio was built without a player template and none sits next to it ({}): {error}",
+            sibling.display()
+        )
+    })
 }
 
 fn default_output_path(content: &Path) -> PathBuf {

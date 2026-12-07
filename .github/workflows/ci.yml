@@ -66,8 +66,14 @@ jobs:
       # gates that protect the product (format, clippy, tests, both graph
       # guards) stay blocking. See ADR-0010, "open items".
       # A real package, built on Windows from the real stub player.
+      # The studio embeds the player, so the player is built first and handed to
+      # the studio build through AM72_PLAYER_STUB (see crates/am72-app/build.rs).
       - name: release binaries
-        run: cargo build --release --locked -p am72-player -p am72-app
+        shell: bash
+        run: |
+          cargo build --release --locked -p am72-player
+          AM72_PLAYER_STUB=target/release/am72-player.exe \
+            cargo build --release --locked -p am72-app
       - name: real package from the release stub
         shell: bash
         run: |
