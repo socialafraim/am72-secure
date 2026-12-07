@@ -52,18 +52,33 @@ CI stays the proof: never report a test as passed unless the Windows run shows i
 | `am72-stream` | **built**: loopback HTTP server with `Range`/206 for video from RAM |
 | `am72-token`, `am72-keystore`, `am72-store`, `am72-media`, `am72-ui`, `am72-app`, `am72-player` | scaffolded, entry points return `NotImplemented`; they predate the blueprint direction and need review against it |
 
+## Windows applications
+
+| Binary | State |
+|---|---|
+| `am72-studio` (`crates/am72-app`) | egui window: stub + file pickers, master password, binding, watermark text, prompt; **ENCRYPT AND PACKAGE** writes `<file>_protected.exe`; mints `EXPIRY-SIG` codes for a recipient HWID and copies them |
+| `am72-player` (`crates/am72-player`) | reads the package it is running as, applies the capture shield, watches for recorders, asks for the code (or reuses the cached one under `%LOCALAPPDATA%\AM72\licences`), runs the clock guard, then shows images, text and video from memory; the watermark drifts over the content |
+
+Both are Windows-only: the GUI dependencies are declared under
+`[target.'cfg(windows)'.dependencies]`, so the rest of the workspace still builds and tests
+anywhere. Neither window has been rendered on a real desktop yet - the CI machine is headless -
+so the first visual check has to come from the owner.
+
 ## Next work, in order
 
-1. **Studio GUI (egui)**: pick files, set the master password, watermark text and prompt, choose the
-   binding, call `am72_packager::build_package` with the stub, and mint codes with
-   `generate_code_for`. It is the first window; the RTL gate (T-UI-001..006) applies to it too.
-2. **Stub player**: activation window (paste or import a code), then open the package, run the clock
-   guard and the process watcher, apply the capture shield to the window, and view content from RAM
-   (video through `am72-stream`, PDF and images decoded in memory).
-3. **Watermark overlay** over the viewer, from the package metadata.
-4. **Release template**: build `stub_player.exe` in release mode and use it as the stub the studio
-   appends to; record its size and hash.
-5. Then Phase 2 items that survive the direction change: the golden-vector harness and `tracing`
+1. **Run both windows on a real Windows desktop** and fix what only shows up there: layout, DPI,
+   the capture shield on a real HWND, the recorder watcher, and the Arabic question below.
+2. **Release template**: `cargo build --release -p am72-player`, copy `am72-player.exe` next to the
+   studio as `stub_player.exe`, record its size and hash, and produce one real package end to end.
+3. **PDF and office viewing**: the Rust blueprint has no PDF renderer (the Python one used PyMuPDF).
+   Options are pdfium embedded and bound from memory, or a pure-Rust path; needs a decision before
+   it is built.
+4. **Video inside the window**: today the player serves the video over loopback and opens the system
+   handler. Playing inside the egui window needs a decode surface (ffmpeg or a webview).
+5. **Arabic text**: egui does not shape Arabic script, so an Arabic UI needs a bundled font plus a
+   shaping decision (the RTL gate, T-UI-001..006). The studio and player labels are English until
+   that is settled.
+6. Then Phase 2 items that survive the direction change: the golden-vector harness and `tracing`
    with redaction.
 
 ## Next decision point

@@ -5,6 +5,9 @@ targets = [{ triple = "x86_64-pc-windows-msvc" }]
 allow = [
   "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause",
   "ISC", "Zlib", "Unicode-3.0", "OFL-1.1", "WTFPL", "GPL-3.0-only", "GPL-3.0-or-later",
+  # Boost 1.0: permissive, GPL-compatible, pulled in by the clipboard crate that
+  # arboard uses on Windows.
+  "BSL-1.0",
 ]
 confidence-threshold = 0.9
 
