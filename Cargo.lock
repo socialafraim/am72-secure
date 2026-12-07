@@ -116,6 +116,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "am72-state"
+version = "0.1.0"
+dependencies = [
+ "am72-core",
+ "am72-crypto",
+ "winreg",
+]
+
+[[package]]
 name = "am72-store"
 version = "0.1.0"
 dependencies = [
