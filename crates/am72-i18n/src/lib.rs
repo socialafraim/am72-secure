@@ -7,8 +7,10 @@
 #![forbid(unsafe_code)]
 
 pub mod catalogue;
+pub mod shape;
 
 pub use catalogue::{t, Key};
+pub use shape::{visual, visual_line, ARABIC_FONT_TTF};
 
 /// A supported UI language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

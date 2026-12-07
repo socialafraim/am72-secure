@@ -70,9 +70,10 @@ so the first visual check has to come from the owner.
    the capture shield on a real HWND, the recorder watcher, and the Arabic question below.
 2. **Release template**: `cargo build --release -p am72-player`, copy `am72-player.exe` next to the
    studio as `stub_player.exe`, record its size and hash, and produce one real package end to end.
-3. **Arabic text first** (ADR-0012): presentation-form shaping, `unicode-bidi` ordering, and a
-   bundled Amiri font, in `am72-i18n`. It touches the activation window, the watermark and the text
-   viewer, so everything built after it can show Arabic.
+3. **Arabic text** (ADR-0012): the shaping core is done and tested in `am72-i18n::shape` -
+   presentation forms via the `arabic` crate, visual ordering via `unicode-bidi`, and Amiri 1.003
+   bundled with its OFL licence. What is left is wiring it into the two windows: install the font
+   in egui and pass every label, prompt, watermark and document through `visual(...)`.
 4. **PDF inside the window** (ADR-0012): `pdfium-render` with `load_pdf_from_byte_vec`, the DLL
    embedded in the player and unpacked once to `%LOCALAPPDATA%\AM72\runtime\`, SHA-256 checked,
    never a temporary document file.
