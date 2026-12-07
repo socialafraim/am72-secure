@@ -1,2 +1,12 @@
 edition = "2021"
 max_width = 100
+# Keep short constructs on one line: this tree was written before a toolchain was
+# available to run rustfmt, so the config is set to match the intended style
+# rather than exploding every struct literal and array.
+struct_lit_width = 100
+struct_variant_width = 100
+array_width = 100
+short_array_element_width_threshold = 100
+chain_width = 100
+fn_call_width = 100
+single_line_if_else_max_width = 100
