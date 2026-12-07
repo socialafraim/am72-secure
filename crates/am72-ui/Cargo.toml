@@ -9,6 +9,11 @@ repository.workspace = true
 
 [dependencies]
 am72-core = { path = "../am72-core" }
+am72-i18n = { path = "../am72-i18n" }
+
+# The theme layer is only built into the Windows applications.
+[target.'cfg(windows)'.dependencies]
+egui = "0.29"
 
 [lints]
 workspace = true

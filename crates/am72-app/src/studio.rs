@@ -16,7 +16,14 @@ pub fn run() -> eframe::Result<()> {
             .with_min_inner_size([620.0, 520.0]),
         ..Default::default()
     };
-    eframe::run_native("AM72 Studio", options, Box::new(|_cc| Ok(Box::new(Studio::new()))))
+    eframe::run_native(
+        "AM72 Studio",
+        options,
+        Box::new(|cc| {
+            am72_ui::install_arabic_font(&cc.egui_ctx);
+            Ok(Box::new(Studio::new()))
+        }),
+    )
 }
 
 struct Studio {

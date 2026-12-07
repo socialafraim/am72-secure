@@ -79,9 +79,11 @@ version = "0.1.0"
 dependencies = [
  "am72-core",
  "am72-crypto",
+ "am72-i18n",
  "am72-machine-id",
  "am72-package",
  "am72-packager",
+ "am72-ui",
  "arboard",
  "eframe",
  "rfd",
@@ -162,12 +164,14 @@ version = "0.1.0"
 dependencies = [
  "am72-core",
  "am72-crypto",
+ "am72-i18n",
  "am72-machine-id",
  "am72-package",
  "am72-packager",
  "am72-shield",
  "am72-state",
  "am72-stream",
+ "am72-ui",
  "arboard",
  "eframe",
  "image",
@@ -221,6 +225,8 @@ name = "am72-ui"
 version = "0.1.0"
 dependencies = [
  "am72-core",
+ "am72-i18n",
+ "egui",
 ]
 
 [[package]]

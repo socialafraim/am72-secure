@@ -72,10 +72,7 @@ mod tests {
     #[test]
     fn arabic_is_shaped_and_reversed() {
         // "peace be upon you", shaped and written in display order.
-        assert_eq!(
-            visual_line("السلام عليكم", Direction::Rtl),
-            "ﻢﻜﻴﻠﻋ ﻡﺎﻠﺴﻟﺍ"
-        );
+        assert_eq!(visual_line("السلام عليكم", Direction::Rtl), "ﻢﻜﻴﻠﻋ ﻡﺎﻠﺴﻟﺍ");
     }
 
     #[test]

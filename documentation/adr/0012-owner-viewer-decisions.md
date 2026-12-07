@@ -47,3 +47,14 @@
 - Audio and smooth playback cannot be proven on the headless CI machine. CI can prove the
   libraries load, a package still builds, and a page or a frame renders; the owner is the first to
   hear sound.
+
+## Owner's follow-up, 2026-12-07 23:46
+
+- **أدمج** - embed. One standalone exe the student double-clicks, even straight out of WinRAR or
+  Telegram, with nothing to unpack by hand.
+- **The DLLs unpack once into `%LOCALAPPDATA%\UDRM_Runtime\`**, never next to the video and never
+  in the current folder, and are loaded from there through `SetDllDirectoryW`. His reason: a student
+  who keeps a lesson on the desktop must not find `pdfium.dll` and `mpv.dll` appearing there.
+- **Size split is optional and must not delay a working build**: pdfium only in PDF packages (+12 MB)
+  and mpv only in video packages (+50 MB) if it is easy; otherwise one template with both, first.
+  The first build therefore carries one template; the split is a later optimisation.

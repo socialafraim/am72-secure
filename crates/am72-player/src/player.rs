@@ -53,6 +53,7 @@ struct Player {
 impl Player {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        am72_ui::install_arabic_font(&cc.egui_ctx);
         let machine_tag = am72_machine_id::tag().unwrap_or_else(|_| String::from("(unavailable)"));
 
         let bytes = match std::env::current_exe().and_then(std::fs::read) {
@@ -252,7 +253,7 @@ impl eframe::App for Player {
             if let Some(problem) = &self.problem {
                 ui.add_space(20.0);
                 ui.heading("AM72 Player");
-                ui.label(problem);
+                ui.label(shape(problem));
                 return;
             }
 
@@ -281,11 +282,11 @@ impl Player {
 
         ui.add_space(14.0);
         ui.heading("Protected content");
-        ui.label(filename);
+        ui.label(shape(&filename));
         ui.add_space(10.0);
         if !prompt.is_empty() {
             ui.group(|ui| {
-                ui.label(prompt);
+                ui.label(shape(&prompt));
             });
         }
         ui.add_space(12.0);
@@ -312,7 +313,7 @@ impl Player {
 
         if !self.error.is_empty() {
             ui.add_space(8.0);
-            ui.colored_label(egui::Color32::from_rgb(220, 80, 80), &self.error);
+            ui.colored_label(egui::Color32::from_rgb(220, 80, 80), shape(&self.error));
         }
 
         ui.add_space(12.0);
@@ -383,7 +384,7 @@ impl Player {
         ui.painter().text(
             position,
             egui::Align2::LEFT_TOP,
-            text,
+            shape(&text),
             egui::FontId::proportional(22.0),
             egui::Color32::from_rgba_unmultiplied(255, 255, 255, 55),
         );
@@ -440,4 +441,11 @@ fn hex(bytes: &[u8]) -> String {
         out.push_str(&format!("{byte:02x}"));
     }
     out
+}
+
+/// Shapes one line of stored text for display: Arabic letters become the forms
+/// their neighbours ask for, and the line is put in visual order. Stored text
+/// stays logical; only what is drawn goes through here.
+fn shape(text: &str) -> String {
+    am72_i18n::visual(text, am72_i18n::Direction::Rtl)
 }

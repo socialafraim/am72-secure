@@ -5,6 +5,12 @@
 //! appear to work before its phase.
 #![forbid(unsafe_code)]
 
+#[cfg(windows)]
+pub mod fonts;
+
+#[cfg(windows)]
+pub use fonts::install_arabic_font;
+
 use am72_core::{Am72Error, Code};
 
 /// Marker for an entry point that belongs to a later phase.
