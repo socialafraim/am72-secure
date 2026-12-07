@@ -136,6 +136,7 @@ name = "am72-media"
 version = "0.1.0"
 dependencies = [
  "am72-core",
+ "libloading",
  "pdfium-render",
  "sevenz-rust",
  "sha2",

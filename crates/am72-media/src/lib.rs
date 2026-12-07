@@ -6,6 +6,8 @@
 #![deny(unsafe_code)]
 
 #[cfg(windows)]
+pub mod mpv;
+#[cfg(windows)]
 pub mod pdf;
 #[cfg(windows)]
 pub mod video;
