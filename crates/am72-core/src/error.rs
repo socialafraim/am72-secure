@@ -130,9 +130,16 @@ mod tests {
     #[test]
     fn every_code_has_a_user_key_and_a_log_token() {
         let codes = [
-            Code::TokenSize, Code::TokenVersion, Code::TokenSignature, Code::TokenDevice,
-            Code::TokenContent, Code::TokenExpired, Code::TokenPlays, Code::TokenUnwrap,
-            Code::PackageDamaged, Code::NotImplemented,
+            Code::TokenSize,
+            Code::TokenVersion,
+            Code::TokenSignature,
+            Code::TokenDevice,
+            Code::TokenContent,
+            Code::TokenExpired,
+            Code::TokenPlays,
+            Code::TokenUnwrap,
+            Code::PackageDamaged,
+            Code::NotImplemented,
         ];
         for c in codes {
             assert!(!c.user_key().is_empty());
