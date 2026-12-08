@@ -68,12 +68,13 @@ encyclopedia's clear-hex form; ADR-0013 records the format, the reason and what 
 means for codes already issued. Nothing in the product changed for this decision:
 preview 4 already minted codes this way, and they keep working.
 
-## Video rendering route (preview 7)
+## Video rendering route (preview 8)
 
-The blueprint left the video surface open. It is painted inside the player
-window through the OpenGL context eframe hands to `update`, and the activation
-dialog asks for a password before any of that runs. See
-`documentation/adr/0014-video-paints-inside-the-window.md`.
+The blueprint left the video surface open. Preview 7 painted mpv's frames
+through the OpenGL context eframe owns; the owner decided instead on a native
+child window that mpv draws into (`wid`), with the moving watermark drawn by
+mpv's own OSD so it stays over the picture. See
+`documentation/adr/0015-video-in-a-child-window.md`.
 
 ## One language per line
 

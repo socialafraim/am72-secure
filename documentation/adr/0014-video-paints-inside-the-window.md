@@ -1,6 +1,6 @@
 # ADR-0014: video is painted inside the player window, not in a child window
 
-- Status: accepted
+- Status: superseded by ADR-0015 (the owner decided on a native child window)
 - Date: 2026-12-08
 - Deciders: owner (route choice delegated), implementation
 - Related: ADR-0012 (viewer decisions), ADR-0004 (capture shield)

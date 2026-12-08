@@ -3,6 +3,14 @@
 //! Nothing is written to disk except the activation code the recipient already
 //! has, so they do not retype it. Content is decrypted into RAM, shown from RAM,
 //! and dropped when the window closes.
+//!
+//! Two states, and only one way from the first to the second: a package that
+//! needs a code opens in [`State::Auth`] as a small dialog and reaches
+//! [`State::Playing`] only after the code has been checked against the clock,
+//! the machine and its own expiry. An `exe_only` package needs no code and
+//! starts in `Playing`. Nothing else is allowed to skip the dialog: the owner
+//! saw a player that went straight to a broken playback screen while still
+//! titled "Playback password authentication".
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,14 +24,27 @@ use am72_state::{FileStore, RegistryStore, StateStore};
 use eframe::egui;
 use sha2::{Digest, Sha256};
 
+use crate::video_surface::{VideoSurface, CONTROL_BAR_HEIGHT};
+
+/// The activation dialog, in points: the size of the reference program's window.
+const AUTH_SIZE: egui::Vec2 = egui::vec2(540.0, 420.0);
+/// The playback window once the content opens.
+const PLAYING_SIZE: egui::Vec2 = egui::vec2(1024.0, 680.0);
+/// The label column of the dialog's grid, from the reference program.
+const LABEL_WIDTH: f32 = 135.0;
+
 /// Launch the player on the file it was started from.
 pub fn run() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
-        // The activation window is small: four lines of text and two buttons.
-        // It grows only when the content actually opens (see `update`).
+        // A small dialog while the password is asked for: close button only, no
+        // maximise or minimise, and it cannot be dragged bigger. It grows into
+        // the playback window once the code is accepted.
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([520.0, 380.0])
-            .with_min_inner_size([480.0, 340.0]),
+            .with_inner_size([AUTH_SIZE.x, AUTH_SIZE.y])
+            .with_min_inner_size([AUTH_SIZE.x, AUTH_SIZE.y])
+            .with_resizable(false)
+            .with_maximize_button(false)
+            .with_minimize_button(false),
         ..Default::default()
     };
     eframe::run_native(
@@ -33,12 +54,21 @@ pub fn run() -> eframe::Result<()> {
     )
 }
 
+/// Which of the two windows is on screen.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    /// Asking for the playback password.
+    Auth,
+    /// Content is open and the window has grown.
+    Playing,
+}
+
 enum Opened {
-    /// Content that needs a frame's drawing surface before it can appear.
+    /// Content that needs the video window built before it can appear.
     Starting,
     Image(egui::TextureHandle),
     Text(String),
-    Video(crate::video_surface::VideoSurface),
+    Video(VideoSurface),
     Pdf {
         bytes: Vec<u8>,
         page: usize,
@@ -57,14 +87,14 @@ struct Player {
     code_input: String,
     claims: CodeClaims,
     error: String,
-    unlocked: bool,
+    state: State,
     opened: Option<Opened>,
     watermark_at: egui::Pos2,
     watermark_step: egui::Vec2,
     shield_applied: bool,
     pending_unlock: bool,
     pending_exe_only: bool,
-    /// Decrypted video waiting for a frame that has a drawing surface.
+    /// Decrypted video waiting for the child window that mpv will draw into.
     pending_video: Option<Vec<u8>>,
     centered: bool,
     volume: f64,
@@ -72,7 +102,8 @@ struct Player {
     seeking: Option<f64>,
     paused: bool,
     remember: bool,
-    grown: bool,
+    /// Where the picture area was on the last frame, in points.
+    video_rect: Option<egui::Rect>,
     recorder: Arc<AtomicBool>,
 }
 
@@ -125,7 +156,7 @@ impl Player {
             code_input: String::new(),
             claims: CodeClaims::default(),
             error: String::new(),
-            unlocked: false,
+            state: State::Auth,
             opened: None,
             watermark_at: egui::pos2(60.0, 60.0),
             watermark_step: egui::vec2(1.4, 0.9),
@@ -139,23 +170,21 @@ impl Player {
             seeking: None,
             paused: false,
             remember: false,
-            grown: false,
+            video_rect: None,
             recorder,
         };
 
-        // An exe-only package, or a code this machine already activated with.
-        //
-        // Both are only *asked for* here. The unlock itself has to happen inside a
-        // frame, because a video needs this window's OpenGL context and there is
-        // none yet at construction time - which is exactly the failure the owner
-        // saw ("no drawing surface").
+        // An exe-only package needs no password, so it goes straight to
+        // playback. Anything else - including a code this machine saved
+        // earlier - opens the dialog: the saved code is filled in for the
+        // student, but it still goes through the same check, and the window
+        // still gets its title and size set by that transition.
         let binding = player.metadata.as_ref().and_then(|m| m.binding().ok());
         if binding == Some(Binding::ExeOnly) {
             player.pending_exe_only = true;
         } else if let Some(code) = player.cached_code() {
             player.code_input = code;
             player.remember = true;
-            player.pending_unlock = true;
         }
         player
     }
@@ -170,7 +199,7 @@ impl Player {
             code_input: String::new(),
             claims: CodeClaims::default(),
             error: String::new(),
-            unlocked: false,
+            state: State::Auth,
             opened: None,
             watermark_at: egui::pos2(60.0, 60.0),
             watermark_step: egui::vec2(1.4, 0.9),
@@ -184,12 +213,12 @@ impl Player {
             seeking: None,
             paused: false,
             remember: false,
-            grown: false,
+            video_rect: None,
             recorder: Arc::new(AtomicBool::new(false)),
         }
     }
 
-    fn attempt(&mut self, ctx: &egui::Context, gl: Option<&eframe::glow::Context>) {
+    fn attempt(&mut self, ctx: &egui::Context) {
         self.error.clear();
         let (Some(metadata), Some(secrets)) = (self.metadata.as_ref(), self.secrets.as_ref())
         else {
@@ -250,10 +279,10 @@ impl Player {
         } else {
             self.forget_cached_code();
         }
-        self.unlock(ctx, gl);
+        self.unlock(ctx);
     }
 
-    fn unlock(&mut self, ctx: &egui::Context, _gl: Option<&eframe::glow::Context>) {
+    fn unlock(&mut self, ctx: &egui::Context) {
         let code = self.code_input.clone();
         let opened = open_package(&self.bytes, &self.machine_tag, &code);
         match opened {
@@ -290,9 +319,9 @@ impl Player {
                         )),
                     },
                     "mp4" | "mkv" | "avi" | "mov" | "webm" => {
-                        // mpv needs this window's OpenGL context, and the context
-                        // only exists while a frame is being drawn. The bytes wait
-                        // here and the surface is built in the frame loop.
+                        // The child window mpv draws into needs the player's own
+                        // handle, which only a frame provides, so the bytes wait
+                        // for the next frame.
                         self.pending_video = Some(package.plaintext);
                         Opened::Starting
                     }
@@ -300,9 +329,65 @@ impl Player {
                         "No viewer for .{other} files yet. The content stays in memory and is not written to disk."
                     )),
                 });
-                self.unlocked = true;
+                self.enter_playing(ctx);
             }
             Err(error) => self.error = error.to_string(),
+        }
+    }
+
+    /// Move from the password dialog to the playback window: new title, new
+    /// size, and a window the student can resize.
+    fn enter_playing(&mut self, ctx: &egui::Context) {
+        if self.state == State::Playing {
+            return;
+        }
+        self.state = State::Playing;
+        self.error.clear();
+        let title = self
+            .metadata
+            .as_ref()
+            .map(|metadata| metadata.filename.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| String::from("AM72 Secure"));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(640.0, 420.0)));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(PLAYING_SIZE));
+        center(ctx, PLAYING_SIZE);
+    }
+
+    /// Back to the dialog, for a package that has to be reopened.
+    fn back_to_auth(&mut self, ctx: &egui::Context) {
+        self.state = State::Auth;
+        self.opened = None;
+        self.pending_video = None;
+        self.video_rect = None;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(String::from(
+            "Playback password authentication",
+        )));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(false));
+        // The playback window's minimum would keep the dialog from shrinking
+        // back to its own size, so it goes back to the dialog's size first.
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(AUTH_SIZE));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(AUTH_SIZE));
+        center(ctx, AUTH_SIZE);
+    }
+
+    /// What the watermark says: the owner's text with the machine filled in,
+    /// plus the student's own label so a recording shows whose code was used.
+    fn watermark_text(&self) -> String {
+        let general = self
+            .metadata
+            .as_ref()
+            .filter(|metadata| metadata.watermark_enabled)
+            .map(|metadata| metadata.watermark_text.replace("{MACHINE_ID}", &self.machine_tag))
+            .unwrap_or_default();
+        let student = self.claims.student.trim().to_string();
+        match (general.is_empty(), student.is_empty()) {
+            (false, false) => format!("{general}  -  {student}"),
+            (false, true) => general,
+            (true, false) => student,
+            (true, true) => String::new(),
         }
     }
 
@@ -331,6 +416,39 @@ impl Player {
         let digest = hex(&hasher.finalize());
         cache_dir().join(format!("{}.lic", &digest[..16]))
     }
+
+    /// Build the child window and start mpv on the loopback stream. Runs in a
+    /// frame, because the player's own window handle only exists there.
+    fn start_video(&mut self, frame: &eframe::Frame) {
+        let Some(bytes) = self.pending_video.take() else {
+            return;
+        };
+        let stream = match am72_stream::serve(Arc::new(bytes), "video/mp4") {
+            Ok(stream) => stream,
+            Err(error) => {
+                self.opened = None;
+                self.error = format!("The video stream failed: {error}");
+                return;
+            }
+        };
+        let Some(parent) = parent_window(frame) else {
+            self.opened = None;
+            self.error =
+                "This window gave the player no handle to draw the video into.".to_string();
+            return;
+        };
+        match VideoSurface::open(parent, stream, self.watermark_text()) {
+            Ok(surface) => {
+                let _ = surface.set_volume(self.volume);
+                let _ = surface.set_speed(self.speed);
+                self.opened = Some(Opened::Video(surface));
+            }
+            Err(error) => {
+                self.opened = None;
+                self.error = format!("The video engine could not start: {error}");
+            }
+        }
+    }
 }
 
 impl eframe::App for Player {
@@ -341,184 +459,239 @@ impl eframe::App for Player {
         }
         if !self.centered {
             self.centered = true;
-            // Open as a dialog in the middle of the screen, the way the owner's
-            // competitor does, instead of wherever Windows drops the window.
-            if let Some(monitor) = ctx.input(|input| input.viewport().monitor_size) {
-                let dialog = egui::vec2(520.0, 380.0);
-                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
-                    ((monitor.x - dialog.x) / 2.0).max(0.0),
-                    ((monitor.y - dialog.y) / 2.0).max(0.0),
-                )));
-            }
+            center(ctx, AUTH_SIZE);
         }
 
-        if self.recorder.load(Ordering::SeqCst) && self.unlocked {
+        if self.recorder.load(Ordering::SeqCst) && self.state == State::Playing {
             // Recording software appeared: drop the content and say so.
-            self.opened = None;
-            self.unlocked = false;
+            self.back_to_auth(ctx);
             self.error =
                 "A screen recorder or debugger was detected. Close it, then open the file again."
                     .into();
         }
 
-        let gl = frame.gl().map(std::convert::AsRef::as_ref);
         if self.pending_exe_only {
             self.pending_exe_only = false;
-            self.unlock(ctx, gl);
+            self.unlock(ctx);
         }
         if self.pending_unlock {
             self.pending_unlock = false;
-            self.attempt(ctx, gl);
+            self.attempt(ctx);
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if let Some(problem) = &self.problem {
-                ui.add_space(20.0);
-                ui.heading("Playback password authentication");
-                ui.label(shape(problem));
-                return;
-            }
+        if self.state == State::Auth {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                if let Some(problem) = self.problem.clone() {
+                    ui.add_space(24.0);
+                    ui.heading("Playback password authentication");
+                    ui.label(for_display(&problem));
+                    return;
+                }
+                self.activation_ui(ui);
+            });
+            return;
+        }
 
-            if !self.unlocked {
-                self.activation_ui(ui, ctx);
-                return;
-            }
+        if matches!(self.opened, Some(Opened::Starting)) {
+            self.start_video(frame);
+        }
+
+        let has_video = matches!(self.opened, Some(Opened::Video(_)));
+        if has_video {
+            egui::TopBottomPanel::bottom("am72-video-controls")
+                .exact_height(CONTROL_BAR_HEIGHT)
+                .show(ctx, |ui| self.control_bar(ui));
+        }
+
+        let mut video_rect = None;
+        egui::CentralPanel::default().show(ctx, |ui| {
+            // The picture area is exactly what the bottom panel left over.
+            video_rect = Some(ui.max_rect());
             self.content_ui(ui);
         });
+        self.video_rect = video_rect;
 
-        // A video keeps drawing: mpv decodes on its own thread and this call
-        // moves the frame it has ready into the window's texture.
-        let mut video_problem = None;
-        if let Some(gl) = gl {
-            if let Some(bytes) = self.pending_video.take() {
-                match am72_stream::serve(Arc::new(bytes), "video/mp4") {
-                    Ok(stream) => {
-                        match crate::video_surface::VideoSurface::open(gl, ctx, stream, 1280, 720) {
-                            Ok(surface) => {
-                                let _ = surface.set_volume(self.volume);
-                                let _ = surface.set_speed(self.speed);
-                                self.opened = Some(Opened::Video(surface));
-                            }
-                            Err(error) => {
-                                video_problem =
-                                    Some(format!("The video engine could not start: {error}"));
-                            }
-                        }
-                    }
-                    Err(error) => video_problem = Some(format!("The video stream failed: {error}")),
-                }
-            }
-        }
-        if let Some(Opened::Video(surface)) = self.opened.as_mut() {
-            match gl {
-                Some(gl) => {
-                    if let Err(error) = surface.paint(gl) {
-                        video_problem = Some(format!("The video stopped: {error}"));
-                    }
-                }
-                None => video_problem = Some("This window has no drawing surface.".to_string()),
-            }
-            ctx.request_repaint();
-        }
-        if let Some(problem) = video_problem {
-            self.opened = None;
-            self.error = problem;
-        }
-
-        if self.unlocked {
-            if !self.grown {
-                self.grown = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1000.0, 760.0)));
-            }
-            ctx.request_repaint_after(Duration::from_millis(40));
+        let now = ctx.input(|input| input.time);
+        if let (Some(rect), Some(Opened::Video(surface))) = (self.video_rect, self.opened.as_mut())
+        {
+            // The child window lives in physical pixels relative to the client
+            // area, so the egui rectangle is scaled by the display factor.
+            let scale = ctx.pixels_per_point();
+            surface.place(
+                (rect.left() * scale).round() as i32,
+                (rect.top() * scale).round() as i32,
+                (rect.width() * scale).round() as i32,
+                (rect.height() * scale).round() as i32,
+            );
+            surface.tick(now);
+            self.paused = surface.paused();
+            // A video keeps repainting: the watermark moves and the counters
+            // follow the picture.
+            ctx.request_repaint_after(Duration::from_millis(100));
+        } else if !self.error.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(200));
         }
     }
 }
 
 impl Player {
-    fn activation_ui(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
+    /// The activation dialog: message box, machine ID, password, and the two
+    /// buttons, in the order the reference program uses.
+    fn activation_ui(&mut self, ui: &mut egui::Ui) {
         let prompt = self
             .metadata
             .as_ref()
             .map(|metadata| metadata.prompt_message.clone())
             .unwrap_or_default();
-        let filename =
-            self.metadata.as_ref().map(|metadata| metadata.filename.clone()).unwrap_or_default();
 
         ui.add_space(10.0);
-        ui.label(egui::RichText::new(shape(&filename)).weak());
-        ui.add_space(6.0);
-        // The teacher's message sits in a scrollable box: it can be long, and it
-        // carries the WhatsApp number a student needs when the password fails.
+        // The teacher's message, scrollable: it carries the WhatsApp number a
+        // student needs when the password fails, and it can be long.
         egui::Frame::group(ui.style()).inner_margin(10.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.set_min_height(110.0);
-                if prompt.is_empty() {
-                    ui.label("Paste the playback password you were given.");
-                } else {
-                    for line in prompt.lines() {
-                        ui.label(shape(line));
+            egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, false]).show(
+                ui,
+                |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.set_min_height(200.0);
+                    if prompt.is_empty() {
+                        ui.label("Paste the playback password you were given.");
+                    } else {
+                        for line in prompt.lines() {
+                            // Stored text stays logical; only what is drawn is
+                            // shaped, and Arabic lines also get their order.
+                            ui.label(for_display(line));
+                        }
                     }
-                }
-            });
+                },
+            );
         });
         ui.add_space(10.0);
 
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Machine ID:").strong());
-            // The Copy button is placed first, at the right edge, and the value
-            // fills whatever space is left, so a larger font cannot push it off
-            // the edge of the 520-wide activation window.
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Copy").clicked() {
-                    copy_to_clipboard(&self.machine_tag);
-                }
-                let mut shown = self.machine_tag.clone();
-                ui.add(
-                    egui::TextEdit::singleline(&mut shown)
-                        .desired_width(ui.available_width())
-                        .interactive(false),
-                );
-            });
-        });
+        let total = ui.available_width();
+        let gap = 8.0;
+        let copy_width = 64.0;
+        let machine_width = (total - LABEL_WIDTH - gap - gap - copy_width).max(120.0);
+        let password_width = (total - LABEL_WIDTH - gap).max(120.0);
 
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Playback Password:").strong());
-            let response = ui.add(
+        egui::Grid::new("am72-auth-grid").num_columns(3).spacing([gap, gap]).show(ui, |ui| {
+            ui.add_sized(
+                [LABEL_WIDTH, 26.0],
+                egui::Label::new(egui::RichText::new("Machine ID:").strong()),
+            );
+            let mut shown = self.machine_tag.clone();
+            ui.add_sized(
+                [machine_width, 26.0],
+                egui::TextEdit::singleline(&mut shown).interactive(false),
+            );
+            if ui.add_sized([copy_width, 26.0], egui::Button::new("Copy")).clicked() {
+                copy_to_clipboard(&self.machine_tag);
+            }
+            ui.end_row();
+
+            ui.add_sized(
+                [LABEL_WIDTH, 26.0],
+                egui::Label::new(egui::RichText::new("Playback Password:").strong()),
+            );
+            let response = ui.add_sized(
+                [password_width, 26.0],
                 egui::TextEdit::singleline(&mut self.code_input)
-                    .hint_text("paste the password here")
-                    .desired_width(ui.available_width()),
+                    .hint_text("paste the password here"),
             );
             if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
                 self.pending_unlock = true;
             }
+            ui.end_row();
         });
+
+        // Indented to start under the password field, as the reference does.
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.add_space(LABEL_WIDTH + gap);
+            ui.checkbox(&mut self.remember, "Remember playback password");
+        });
+
         if !self.error.is_empty() {
-            ui.add_space(8.0);
+            ui.add_space(4.0);
             ui.colored_label(egui::Color32::from_rgb(220, 80, 80), for_display(&self.error));
         }
 
-        ui.add_space(12.0);
-        // Bottom row, the order the owner asked for: the remember box on the
-        // left, the two buttons together on the right.
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut self.remember, "Remember playback password");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_sized([90.0, 30.0], egui::Button::new("Cancel")).clicked() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-                if ui.add_sized([90.0, 30.0], egui::Button::new("OK")).clicked() {
-                    // The GL context only exists while a frame is being built,
-                    // so the click is remembered and the unlock happens there.
-                    self.pending_unlock = true;
-                }
-            });
+        ui.add_space(8.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.add_sized([85.0, 30.0], egui::Button::new("Cancel")).clicked() {
+                std::process::exit(0);
+            }
+            if ui.add_sized([85.0, 30.0], egui::Button::new("Ok")).clicked() {
+                self.pending_unlock = true;
+            }
+        });
+    }
+
+    /// The 48-pixel bar under the picture: play/pause, seek, counter, speed,
+    /// volume.
+    fn control_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(Opened::Video(surface)) = self.opened.as_mut() else {
+            return;
+        };
+        ui.horizontal_centered(|ui| {
+            let label = if self.paused { "Play" } else { "Pause" };
+            if ui.add_sized([64.0, 26.0], egui::Button::new(label)).clicked() {
+                self.paused = !self.paused;
+                let _ = surface.set_paused(self.paused);
+            }
+
+            let position = surface.position();
+            let duration = surface.duration();
+            let mut at = self.seeking.unwrap_or(position);
+            let span = duration.max(1.0);
+            let bar = ui.add(
+                egui::Slider::new(&mut at, 0.0..=span)
+                    .show_value(false)
+                    .text("")
+                    .clamping(egui::SliderClamping::Always),
+            );
+            if bar.dragged() {
+                self.seeking = Some(at);
+            }
+            if bar.drag_stopped() {
+                let _ = surface.seek(at);
+                self.seeking = None;
+            }
+
+            ui.label(format!("{} / {}", clock(position), clock(duration)));
+
+            ui.add_space(8.0);
+            let mut speed = self.speed;
+            egui::ComboBox::from_id_salt("am72-speed")
+                .width(64.0)
+                .selected_text(format!("{speed:.2}x"))
+                .show_ui(ui, |ui| {
+                    for option in [1.0, 1.25, 1.5, 2.0] {
+                        ui.selectable_value(&mut speed, option, format!("{option:.2}x"));
+                    }
+                });
+            if (speed - self.speed).abs() > f64::EPSILON {
+                self.speed = speed;
+                let _ = surface.set_speed(speed);
+            }
+
+            ui.add_space(8.0);
+            if ui
+                .add(
+                    egui::Slider::new(&mut self.volume, 0.0..=100.0)
+                        .show_value(false)
+                        .text("Volume"),
+                )
+                .changed()
+            {
+                let _ = surface.set_volume(self.volume);
+            }
         });
     }
 
     fn content_ui(&mut self, ui: &mut egui::Ui) {
+        if !self.error.is_empty() {
+            ui.colored_label(egui::Color32::from_rgb(220, 80, 80), for_display(&self.error));
+        }
         match self.opened.as_mut() {
             Some(Opened::Image(texture)) => {
                 let available = ui.available_size();
@@ -561,58 +734,12 @@ impl Player {
                 ui.add_space(20.0);
                 ui.label("Starting the video...");
             }
-            Some(Opened::Video(surface)) => {
-                // The picture is drawn by mpv into a framebuffer this window
-                // owns and painted here, so the shield and the watermark sit on
-                // top of it and no other window ever shows it (ADR-0012).
-                let available = ui.available_size();
-                ui.add(egui::Image::new(surface.texture()).max_size(available));
-                let position = surface.position();
-                let duration = surface.duration();
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let label = if self.paused { "Play" } else { "Pause" };
-                    if ui.add_sized([70.0, 26.0], egui::Button::new(label)).clicked() {
-                        self.paused = !self.paused;
-                        let _ = surface.set_paused(self.paused);
-                    }
-                    let mut at = self.seeking.unwrap_or(position);
-                    let span = duration.max(1.0);
-                    let bar =
-                        ui.add(egui::Slider::new(&mut at, 0.0..=span).show_value(false).text(""));
-                    if bar.dragged() {
-                        self.seeking = Some(at);
-                    }
-                    if bar.drag_stopped() {
-                        let _ = surface.seek(at);
-                        self.seeking = None;
-                    }
-                    ui.label(format!("{} / {}", clock(position), clock(duration)));
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Volume");
-                    if ui
-                        .add(egui::Slider::new(&mut self.volume, 0.0..=100.0).show_value(true))
-                        .changed()
-                    {
-                        let _ = surface.set_volume(self.volume);
-                    }
-                    ui.add_space(12.0);
-                    ui.label("Speed");
-                    let mut speed = self.speed;
-                    egui::ComboBox::from_id_salt("am72-speed")
-                        .width(70.0)
-                        .selected_text(format!("{speed:.2}x"))
-                        .show_ui(ui, |ui| {
-                            for option in [1.0, 1.25, 1.5, 1.75, 2.0] {
-                                ui.selectable_value(&mut speed, option, format!("{option:.2}x"));
-                            }
-                        });
-                    if (speed - self.speed).abs() > f64::EPSILON {
-                        self.speed = speed;
-                        let _ = surface.set_speed(speed);
-                    }
-                });
+            Some(Opened::Video(_)) => {
+                // The picture is a native child window sitting over this area;
+                // mpv draws into it, including the moving watermark, so there
+                // is nothing for egui to paint here.
+                let rect = ui.max_rect();
+                ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
             }
             Some(Opened::Unsupported(message)) => {
                 ui.add_space(20.0);
@@ -623,34 +750,24 @@ impl Player {
             }
         }
 
-        self.draw_watermark(ui);
+        // A video's watermark is drawn by mpv, over the child window; everything
+        // else is drawn here, where egui can paint it.
+        if !matches!(self.opened, Some(Opened::Video(_))) {
+            self.draw_watermark(ui);
+        }
     }
 
     fn draw_watermark(&mut self, ui: &mut egui::Ui) {
-        let text = self
-            .metadata
-            .as_ref()
-            .filter(|metadata| metadata.watermark_enabled)
-            .map(|metadata| metadata.watermark_text.replace("{MACHINE_ID}", &self.machine_tag))
-            .unwrap_or_default();
-        // The student's own label rides along, so a screen recording shows whose
-        // code was used even when the general watermark is empty.
-        let student = self.claims.student.trim().to_string();
-        if text.is_empty() && student.is_empty() {
+        let text = self.watermark_text();
+        if text.is_empty() {
             return;
         }
-        let text = match (text.is_empty(), student.is_empty()) {
-            (false, false) => format!("{text}  -  {student}"),
-            (false, true) => text,
-            (true, false) => student,
-            (true, true) => String::new(),
-        };
         let rect = ui.max_rect();
         let position = self.watermark_at;
         ui.painter().text(
             position,
             egui::Align2::LEFT_TOP,
-            shape(&text),
+            for_display(&text),
             egui::FontId::proportional(22.0),
             egui::Color32::from_rgba_unmultiplied(255, 255, 255, 55),
         );
@@ -669,6 +786,26 @@ fn clamp(value: f32, low: f32, high: f32, step: &mut f32) -> f32 {
         return value.clamp(low, high);
     }
     value
+}
+
+/// Put a window of `size` in the middle of the screen.
+fn center(ctx: &egui::Context, size: egui::Vec2) {
+    if let Some(monitor) = ctx.input(|input| input.viewport().monitor_size) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+            ((monitor.x - size.x) / 2.0).max(0.0),
+            ((monitor.y - size.y) / 2.0).max(0.0),
+        )));
+    }
+}
+
+/// The player's own window handle, which the child window is created inside.
+fn parent_window(frame: &eframe::Frame) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    match frame.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(win32) => Some(win32.hwnd.get()),
+        _ => None,
+    }
 }
 
 fn apply_shield(frame: &eframe::Frame) {
@@ -727,6 +864,7 @@ fn pdf_texture(
 /// Shapes one line of stored text for display: Arabic letters become the forms
 /// their neighbours ask for, and the line is put in visual order. Stored text
 /// stays logical; only what is drawn goes through here.
+///
 /// Shaping is for Arabic. An English sentence run through it gets its full stop
 /// moved to the wrong end, which is exactly what the owner saw.
 fn for_display(text: &str) -> String {
