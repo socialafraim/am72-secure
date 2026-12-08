@@ -60,3 +60,10 @@ Still deliberately different: the activation code payload (the encyclopedia puts
 student name in the clear in the code; this build encrypts it), and the player is
 45 MB because libmpv is embedded, against the encyclopedia's 3-6 MB stub - that is
 the owner's in-window video decision, not a drift.
+
+## The code format, settled (2026-12-08)
+
+The owner chose to keep the activation code fully encrypted rather than take the
+encyclopedia's clear-hex form; ADR-0013 records the format, the reason and what it
+means for codes already issued. Nothing in the product changed for this decision:
+preview 4 already minted codes this way, and they keep working.

@@ -331,7 +331,8 @@ impl eframe::App for Player {
             self.opened = None;
             self.unlocked = false;
             self.error =
-                "Recording software was detected. Close it and open the file again.".into();
+                "A screen recorder or debugger was detected. Close it, then open the file again."
+                    .into();
         }
 
         if self.pending_unlock {
@@ -438,7 +439,7 @@ impl Player {
 
         if !self.error.is_empty() {
             ui.add_space(8.0);
-            ui.colored_label(egui::Color32::from_rgb(220, 80, 80), shape(&self.error));
+            ui.colored_label(egui::Color32::from_rgb(220, 80, 80), for_display(&self.error));
         }
 
         ui.add_space(12.0);
@@ -617,6 +618,16 @@ fn pdf_texture(
 /// Shapes one line of stored text for display: Arabic letters become the forms
 /// their neighbours ask for, and the line is put in visual order. Stored text
 /// stays logical; only what is drawn goes through here.
+/// Shaping is for Arabic. An English sentence run through it gets its full stop
+/// moved to the wrong end, which is exactly what the owner saw.
+fn for_display(text: &str) -> String {
+    if text.chars().any(|c| ('\u{0600}'..='\u{06ff}').contains(&c)) {
+        shape(text)
+    } else {
+        text.to_string()
+    }
+}
+
 fn shape(text: &str) -> String {
     am72_i18n::visual(text, am72_i18n::Direction::Rtl)
 }

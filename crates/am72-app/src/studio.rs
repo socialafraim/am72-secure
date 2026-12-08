@@ -43,6 +43,8 @@ struct Studio {
     block_recorders: bool,
     prompt_message: String,
     binding: Binding,
+    limit_expiry: bool,
+    limit_plays: bool,
     expiry: String,
     recipient_tag: String,
     machine_tag: String,
@@ -77,6 +79,8 @@ impl Studio {
             block_recorders: true,
             prompt_message: String::from("Paste the activation code you were given."),
             binding: Binding::Device,
+            limit_expiry: false,
+            limit_plays: false,
             expiry: String::new(),
             recipient_tag: String::new(),
             machine_tag,
@@ -128,15 +132,19 @@ impl Studio {
             self.fail("Type the encryption key first: the code is derived from it.");
             return;
         }
-        let plays = match self.max_plays.trim() {
-            "" => 0,
-            text => match text.parse::<u32>() {
-                Ok(plays) => plays,
-                Err(_) => {
-                    self.fail("Max play count must be a whole number, 0 for unlimited.");
-                    return;
-                }
-            },
+        let plays = if !self.limit_plays {
+            0
+        } else {
+            match self.max_plays.trim() {
+                "" => 0,
+                text => match text.parse::<u32>() {
+                    Ok(plays) => plays,
+                    Err(_) => {
+                        self.fail("Max play count must be a whole number, 0 for unlimited.");
+                        return;
+                    }
+                },
+            }
         };
         let tag = if self.recipient_tag.trim().is_empty() {
             self.machine_tag.clone()
@@ -145,7 +153,8 @@ impl Studio {
         };
         let claims = CodeClaims { student: self.student.trim().to_string(), max_plays: plays };
         let scheme = MasterPasswordScheme::from_master_password(&key);
-        match scheme.generate_code_with_claims(self.binding, &tag, &self.expiry, &claims) {
+        let expiry = if self.limit_expiry { self.expiry.as_str() } else { "" };
+        match scheme.generate_code_with_claims(self.binding, &tag, expiry, &claims) {
             Ok(code) => {
                 self.code = code;
                 self.ok("Code minted. Send it to the recipient with the protected file.");
@@ -244,128 +253,148 @@ impl Studio {
     fn protect_ui(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         ui.group(|ui| {
-            ui.label(egui::RichText::new(bilingual("Encrypt Files", "تشفير الملفات")).strong());
-            field(
-                ui, "File to protect", &mut self.content_path,
-                "any file: PDF, video, image, document",
-            );
-            ui.horizontal(|ui| {
-                if ui.button("Choose a file").clicked() {
-                    if let Some(path) = rfd::FileDialog::new().pick_file() {
-                        self.content_path = path.to_string_lossy().to_string();
-                        self.output_path.clear();
+            ui.label(egui::RichText::new(bilingual("File List", "قائمة الملفات")).strong());
+            let mut remove_file: Option<usize> = None;
+            let mut remove_batch: Option<usize> = None;
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(190.0).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.set_min_height(150.0);
+                    if self.content_path.trim().is_empty() && self.batch_paths.is_empty() {
+                        ui.label("No files yet. Use Choose Files... below.");
                     }
-                }
-                if ui.button("Add files to the batch").clicked() {
-                    if let Some(paths) = rfd::FileDialog::new().pick_files() {
-                        for path in paths {
-                            if !self.batch_paths.contains(&path) {
-                                self.batch_paths.push(path);
+                    if !self.content_path.trim().is_empty() {
+                        let path = PathBuf::from(self.content_path.trim());
+                        ui.horizontal(|ui| {
+                            ui.label(am72_i18n::visual(
+                                &file_label(&path),
+                                am72_i18n::Direction::Rtl,
+                            ));
+                            ui.label(human_size(metadata_len(&path)));
+                            if ui.button("Remove").clicked() {
+                                remove_file = Some(0);
+                            }
+                        });
+                    }
+                    for (index, path) in self.batch_paths.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(am72_i18n::visual(
+                                &file_label(path),
+                                am72_i18n::Direction::Rtl,
+                            ));
+                            ui.label(human_size(metadata_len(path)));
+                            if ui.button("Remove").clicked() {
+                                remove_batch = Some(index);
+                            }
+                        });
+                    }
+                });
+            });
+            if remove_file.is_some() {
+                self.content_path.clear();
+                self.output_path.clear();
+            }
+            if let Some(index) = remove_batch {
+                self.batch_paths.remove(index);
+            }
+            if ui.button(bilingual("Clear the list", "تفريغ القائمة")).clicked() {
+                self.content_path.clear();
+                self.output_path.clear();
+                self.batch_paths.clear();
+            }
+
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        egui::RichText::new(bilingual("Set the encryption key", "حدد مفتاح التشفير"))
+                            .strong(),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label("Encryption Key:");
+                        let buttons = 130.0;
+                        ui.add_sized(
+                            [ui.available_width() - buttons, 26.0],
+                            egui::TextEdit::singleline(&mut self.master_password)
+                                .password(!self.show_password),
+                        );
+                        let label = if self.show_password { "Hide" } else { "Show" };
+                        if ui.button(label).clicked() {
+                            self.show_password = !self.show_password;
+                        }
+                        if ui.button("Auto").on_hover_text("Generate a strong random key").clicked()
+                        {
+                            self.master_password = random_key();
+                            self.show_password = true;
+                            self.code_key.clear();
+                            self.ok("New encryption key generated. Save it: without it the files cannot be opened.");
+                        }
+                    });
+                    ui.checkbox(
+                        &mut self.delete_originals,
+                        bilingual("Delete the original file", "حذف الملف الأصلي"),
+                    );
+                });
+                ui.vertical(|ui| {
+                    ui.add_space(18.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_sized(
+                                [160.0, 34.0],
+                                egui::Button::new(bilingual("Choose Files...", "اختيار الملفات")),
+                            )
+                            .clicked()
+                        {
+                            if let Some(paths) = rfd::FileDialog::new().pick_files() {
+                                self.content_path.clear();
+                                for path in paths {
+                                    if !self.batch_paths.contains(&path) {
+                                        self.batch_paths.push(path);
+                                    }
+                                }
                             }
                         }
-                    }
-                }
-                if !self.batch_paths.is_empty() && ui.button("Clear the batch").clicked() {
-                    self.batch_paths.clear();
-                }
-            });
-            field(
-                ui, "Write to", &mut self.output_path,
-                "empty: <file>_protected.exe next to the original",
-            );
-            if !self.batch_paths.is_empty() {
-                ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new(format!("Batch: {} files", self.batch_paths.len()))
-                        .strong(),
-                );
-                let mut remove = None;
-                egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
-                    egui::Grid::new("batch-files").num_columns(3).striped(true).show(ui, |ui| {
-                        ui.label(egui::RichText::new("File").strong());
-                        ui.label(egui::RichText::new("Size").strong());
-                        ui.label("");
-                        ui.end_row();
-                        for (index, path) in self.batch_paths.iter().enumerate() {
-                            let name = path
-                                .file_name()
-                                .map(|name| name.to_string_lossy().to_string())
-                                .unwrap_or_else(|| path.to_string_lossy().to_string());
-                            ui.label(am72_i18n::visual(&name, am72_i18n::Direction::Rtl));
-                            let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
-                            ui.label(human_size(size));
-                            if ui.button("Remove").clicked() {
-                                remove = Some(index);
-                            }
-                            ui.end_row();
+                        if ui
+                            .add_sized(
+                                [130.0, 34.0],
+                                egui::Button::new(bilingual("Encrypt", "تشفير")),
+                            )
+                            .clicked()
+                        {
+                            self.encrypt_everything();
                         }
                     });
                 });
-                if let Some(index) = remove {
-                    self.batch_paths.remove(index);
-                }
-                if ui
-                    .add_sized(
-                        [ui.available_width(), 32.0],
-                        egui::Button::new(format!("ENCRYPT ALL ({})", self.batch_paths.len())),
-                    )
-                    .clicked()
-                {
-                    self.protect_batch();
-                }
-            }
-        });
-
-        ui.add_space(6.0);
-        ui.group(|ui| {
-            ui.label(egui::RichText::new("2. Protection").strong());
-            ui.label(bilingual(
-                "Encryption Key (Master Password)",
-                "مفتاح التشفير (كلمة السر الرئيسية)",
-            ));
-            ui.horizontal(|ui| {
-                let buttons = 150.0;
-                ui.add_sized(
-                    [ui.available_width() - buttons, 26.0],
-                    egui::TextEdit::singleline(&mut self.master_password)
-                        .password(!self.show_password),
-                );
-                let label = if self.show_password { "Hide" } else { "Show" };
-                if ui.button(label).clicked() {
-                    self.show_password = !self.show_password;
-                }
-                if ui.button("Auto").on_hover_text("Generate a strong random key").clicked() {
-                    self.master_password = random_key();
-                    self.show_password = true;
-                    self.code_key.clear();
-                    self.ok(
-                        "New encryption key generated. Save it: without it the files cannot be opened.",
-                    );
-                }
             });
-            ui.label(bilingual("Binding", "طريقة الربط"));
-            egui::ComboBox::from_id_salt("binding")
-                .width(ui.available_width())
-                .selected_text(binding_label(self.binding))
-                .show_ui(ui, |ui| {
-                    for option in [Binding::Device, Binding::AnyDevice, Binding::ExeOnly] {
-                        ui.selectable_value(&mut self.binding, option, binding_label(option));
-                    }
-                });
-            ui.checkbox(
-                &mut self.delete_originals,
-                bilingual("Delete original files after encryption", "حذف الملفات الأصلية بعد التشفير"),
-            );
-            ui.add_space(4.0);
-            if ui
-                .add_sized(
-                    [ui.available_width(), 32.0],
-                    egui::Button::new(bilingual("Encrypt", "تشفير")),
-                )
-                .clicked()
-            {
-                self.protect();
-            }
+
+            ui.add_space(6.0);
+            ui.group(|ui| {
+                ui.label(
+                    egui::RichText::new(bilingual("Choose Encryption Mode", "اختر وضع الحماية"))
+                        .strong(),
+                );
+                ui.radio_value(
+                    &mut self.binding,
+                    Binding::AnyDevice,
+                    bilingual(
+                        "Non PC Binding, All Computer, One Password",
+                        "بدون ربط جهاز: أي كمبيوتر، كلمة واحدة",
+                    ),
+                );
+                ui.radio_value(
+                    &mut self.binding,
+                    Binding::Device,
+                    bilingual(
+                        "PC Binding, One Computer, One Password",
+                        "ربط جهاز: كمبيوتر واحد، كلمة واحدة",
+                    ),
+                );
+                ui.radio_value(
+                    &mut self.binding,
+                    Binding::ExeOnly,
+                    bilingual("Convert File to Exe Only", "تحويل الملف إلى exe فقط"),
+                );
+            });
         });
     }
 
@@ -435,13 +464,23 @@ impl Studio {
                 &mut self.student,
                 "the student's name or number, drawn while the file plays",
             );
-            field(ui, "Expiry date (YYYY-MM-DD):", &mut self.expiry, "empty = lifetime");
-            field(
-                ui,
-                "Maximum playback count (0 = unlimited):",
-                &mut self.max_plays,
-                "0 or empty = unlimited",
-            );
+            ui.horizontal(|ui| {
+                ui.checkbox(
+                    &mut self.limit_plays,
+                    "Maximum playback count (0 = unlimited):",
+                );
+                ui.add_enabled(
+                    self.limit_plays,
+                    egui::TextEdit::singleline(&mut self.max_plays).desired_width(90.0),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.limit_expiry, "Expiry date (YYYY-MM-DD):");
+                ui.add_enabled(
+                    self.limit_expiry,
+                    egui::TextEdit::singleline(&mut self.expiry).desired_width(140.0),
+                );
+            });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if ui
@@ -500,6 +539,15 @@ impl Studio {
                 self.restore();
             }
         });
+    }
+
+    /// Encrypt whatever the list holds: one file, or the batch.
+    fn encrypt_everything(&mut self) {
+        if self.batch_paths.is_empty() {
+            self.protect();
+        } else {
+            self.protect_batch();
+        }
     }
 
     fn protect_batch(&mut self) {
@@ -579,6 +627,17 @@ fn random_key() -> String {
     (0..32).map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char).collect()
 }
 
+/// A file's name, or its whole path when it has none.
+fn file_label(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.to_string_lossy().to_string())
+}
+
+fn metadata_len(path: &Path) -> u64 {
+    std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0)
+}
+
 /// Bytes as a size a person reads at a glance.
 fn human_size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
@@ -599,14 +658,6 @@ fn human_size(bytes: u64) -> String {
 fn field(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
     ui.label(label);
     ui.add_sized([ui.available_width(), 26.0], egui::TextEdit::singleline(value).hint_text(hint));
-}
-
-fn binding_label(binding: Binding) -> &'static str {
-    match binding {
-        Binding::Device => "Bound to one device (code needed)",
-        Binding::AnyDevice => "Any device (code needed)",
-        Binding::ExeOnly => "No code (opens directly)",
-    }
 }
 
 fn describe(error: &Am72Error) -> String {
@@ -757,13 +808,6 @@ mod tests {
     }
 
     #[test]
-    fn every_binding_has_a_label() {
-        for binding in [Binding::Device, Binding::AnyDevice, Binding::ExeOnly] {
-            assert!(!binding_label(binding).is_empty());
-        }
-    }
-
-    #[test]
     fn the_restore_tab_gives_the_original_bytes_back() -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!("am72-restore-{}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
@@ -838,12 +882,16 @@ mod tests {
         let original = b"the exact bytes the owner hands to the student".to_vec();
         std::fs::write(&content, &original)?;
 
-        let written = protect_file(
-            &content,
-            &test_settings("owner master password", Binding::AnyDevice),
-            None,
-        )
-        .map_err(|message| format!("protect: {message}"))?;
+        let settings = ProtectSettings {
+            password: "owner master password",
+            binding: Binding::AnyDevice,
+            watermark_enabled: true,
+            watermark_text: "AM72 watermark",
+            prompt_message: "Paste the activation code you were given.",
+            block_recorders: true,
+        };
+        let written = protect_file(&content, &settings, None)
+            .map_err(|message| format!("protect: {message}"))?;
 
         assert!(written.is_file(), "no protected file was written");
         let package = std::fs::read(&written)?;

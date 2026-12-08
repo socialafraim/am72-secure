@@ -12,19 +12,25 @@ use am72_core::{Am72Error, Code};
 
 /// Names of processes that record the screen or debug other processes.
 ///
+/// Only programs whose whole purpose is capturing or inspecting another process
+/// belong here. Windows keeps several helpers resident all the time - the
+/// Snipping Tool, the Xbox Game Bar, the graphics driver's own processes - and a
+/// student must never be refused because of one of those. That is why
+/// `snippingtool.exe` is not in the list even though it can take a screenshot:
+/// Windows 11 runs it from login to shutdown.
+///
 /// The strings are obfuscated in the binary so a casual `strings` pass does not
 /// reveal what the player looks for.
 #[cfg(windows)]
-fn blocked_process_names() -> [String; 11] {
+fn blocked_process_names() -> [String; 10] {
     [
         obfstr::obfstr!("obs64.exe").to_string(),
         obfstr::obfstr!("obs32.exe").to_string(),
         obfstr::obfstr!("camtasia.exe").to_string(),
         obfstr::obfstr!("bdcam.exe").to_string(),
         obfstr::obfstr!("fraps.exe").to_string(),
-        obfstr::obfstr!("action.exe").to_string(),
-        obfstr::obfstr!("snippingtool.exe").to_string(),
         obfstr::obfstr!("x64dbg.exe").to_string(),
+        obfstr::obfstr!("x32dbg.exe").to_string(),
         obfstr::obfstr!("ida64.exe").to_string(),
         obfstr::obfstr!("ida32.exe").to_string(),
         obfstr::obfstr!("cheatengine-x86_64.exe").to_string(),
