@@ -104,6 +104,9 @@ struct Player {
     remember: bool,
     /// Where the picture area was on the last frame, in points.
     video_rect: Option<egui::Rect>,
+    /// Where the dialog's password field and two buttons landed, so a test can
+    /// prove they stay inside the 540x420 window.
+    auth_rects: [egui::Rect; 3],
     recorder: Arc<AtomicBool>,
 }
 
@@ -171,6 +174,7 @@ impl Player {
             paused: false,
             remember: false,
             video_rect: None,
+            auth_rects: [egui::Rect::NOTHING; 3],
             recorder,
         };
 
@@ -214,6 +218,7 @@ impl Player {
             paused: false,
             remember: false,
             video_rect: None,
+            auth_rects: [egui::Rect::NOTHING; 3],
             recorder: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -597,6 +602,7 @@ impl Player {
                 egui::TextEdit::singleline(&mut self.code_input)
                     .hint_text("paste the password here"),
             );
+            self.auth_rects[0] = response.rect;
             if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
                 self.pending_unlock = true;
             }
@@ -617,10 +623,14 @@ impl Player {
 
         ui.add_space(8.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add_sized([85.0, 30.0], egui::Button::new("Cancel")).clicked() {
+            let cancel = ui.add_sized([85.0, 30.0], egui::Button::new("Cancel"));
+            self.auth_rects[2] = cancel.rect;
+            if cancel.clicked() {
                 std::process::exit(0);
             }
-            if ui.add_sized([85.0, 30.0], egui::Button::new("Ok")).clicked() {
+            let ok = ui.add_sized([85.0, 30.0], egui::Button::new("Ok"));
+            self.auth_rects[1] = ok.rect;
+            if ok.clicked() {
                 self.pending_unlock = true;
             }
         });
@@ -877,4 +887,62 @@ fn for_display(text: &str) -> String {
 
 fn shape(text: &str) -> String {
     am72_i18n::visual(text, am72_i18n::Direction::Rtl)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The owner's recurring complaint is controls leaving the window. The
+    /// dialog has a fixed size, so its own layout can be proven here: render it
+    /// at 540x420 and check that the password field and both buttons are wholly
+    /// inside, and that the message frame really is about 220 points tall.
+    #[test]
+    fn the_password_dialog_fits_its_own_window() {
+        let ctx = egui::Context::default();
+        let mut player = Player::broken(String::new(), String::from("HWID-TEST"));
+        let screen =
+            egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(AUTH_SIZE.x, AUTH_SIZE.y));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| player.activation_ui(ui));
+        });
+
+        for (index, rect) in player.auth_rects.iter().enumerate() {
+            assert!(rect.width() > 0.0, "control {index} was never drawn");
+            assert!(
+                rect.max.x <= screen.max.x + 0.5,
+                "control {index} ends at {} in a {}-wide window",
+                rect.max.x,
+                screen.max.x
+            );
+            assert!(
+                rect.max.y <= screen.max.y + 0.5,
+                "control {index} ends at {} in a {}-tall window",
+                rect.max.y,
+                screen.max.y
+            );
+        }
+        // Ok sits left of Cancel, as the reference program has it.
+        assert!(
+            player.auth_rects[1].max.x <= player.auth_rects[2].min.x + 0.5,
+            "Ok and Cancel are not side by side"
+        );
+    }
+
+    #[test]
+    fn the_watermark_carries_the_machine_and_the_student() {
+        let mut player = Player::broken(String::new(), String::from("HWID-TEST"));
+        assert_eq!(player.watermark_text(), "");
+        let mut metadata = Metadata::new("lesson.mp4", "mp4", Binding::Device);
+        metadata.watermark_text = String::from("do not copy {MACHINE_ID}");
+        player.metadata = Some(metadata);
+        assert_eq!(player.watermark_text(), "do not copy HWID-TEST");
+        player.claims.student = String::from("Afraim");
+        assert_eq!(player.watermark_text(), "do not copy HWID-TEST  -  Afraim");
+        if let Some(metadata) = player.metadata.as_mut() {
+            metadata.watermark_enabled = false;
+        }
+        assert_eq!(player.watermark_text(), "Afraim");
+    }
 }

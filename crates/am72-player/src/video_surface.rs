@@ -286,3 +286,17 @@ fn escape_ass(text: &str) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ASS treats braces and backslashes as styling, so a watermark containing
+    /// them would be read as a tag instead of text.
+    #[test]
+    fn the_watermark_text_cannot_break_out_of_its_ass_tag() {
+        assert_eq!(escape_ass("plain text"), "plain text");
+        assert_eq!(escape_ass("{\\pos(0,0)}Afraim"), "(∕pos(0,0))Afraim");
+        assert_eq!(escape_ass("ممنوع النسخ"), "ممنوع النسخ");
+    }
+}
