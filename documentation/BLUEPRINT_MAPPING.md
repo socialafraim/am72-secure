@@ -67,3 +67,16 @@ The owner chose to keep the activation code fully encrypted rather than take the
 encyclopedia's clear-hex form; ADR-0013 records the format, the reason and what it
 means for codes already issued. Nothing in the product changed for this decision:
 preview 4 already minted codes this way, and they keep working.
+
+## Video rendering route (preview 7)
+
+The blueprint left the video surface open. It is painted inside the player
+window through the OpenGL context eframe hands to `update`, and the activation
+dialog asks for a password before any of that runs. See
+`documentation/adr/0014-video-paints-inside-the-window.md`.
+
+## One language per line
+
+The blueprint's window mixed an English and an Arabic label on the same line.
+The owner's instruction for preview 7: one language per line, English in the
+interface, with a language toggle in the top bar if Arabic is wanted back.

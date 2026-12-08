@@ -141,5 +141,7 @@ jobs:
               to try the activation window end to end.
 
             These are unsigned builds (ADR-0008), so Windows will warn before it
-            runs them. Nothing here has been checked on a real desktop yet.
+            runs them. The studio and the activation window have been used on a
+            real Windows desktop; the video picture itself still needs a real
+            desktop to confirm (ADR-0014).
           files: dist/*
