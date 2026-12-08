@@ -107,6 +107,9 @@ struct Player {
     /// Where the dialog's password field and two buttons landed, so a test can
     /// prove they stay inside the 540x420 window.
     auth_rects: [egui::Rect; 3],
+    /// How tall the rows under the message box were on the last frame. The
+    /// message box takes what is left, so the dialog fits at any font size.
+    auth_rows_height: f32,
     recorder: Arc<AtomicBool>,
 }
 
@@ -175,6 +178,7 @@ impl Player {
             remember: false,
             video_rect: None,
             auth_rects: [egui::Rect::NOTHING; 3],
+            auth_rows_height: 0.0,
             recorder,
         };
 
@@ -219,6 +223,7 @@ impl Player {
             remember: false,
             video_rect: None,
             auth_rects: [egui::Rect::NOTHING; 3],
+            auth_rows_height: 0.0,
             recorder: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -289,14 +294,11 @@ impl Player {
 
     fn unlock(&mut self, ctx: &egui::Context) {
         let code = self.code_input.clone();
-        let opened = open_package(&self.bytes, &self.machine_tag, &code);
-        match opened {
+        match open_package(&self.bytes, &self.machine_tag, &code) {
             Ok(package) => {
-                let ext = package.metadata.ext.to_lowercase();
-                self.opened = Some(match ext.as_str() {
-                    "png" | "jpg" | "jpeg" | "bmp" | "webp" => match image::load_from_memory(
-                        &package.plaintext,
-                    ) {
+                let viewer = viewer_for(&package.metadata.ext, &package.plaintext);
+                self.opened = Some(match viewer {
+                    Viewer::Image => match image::load_from_memory(&package.plaintext) {
                         Ok(dynamic) => {
                             let rgba = dynamic.to_rgba8();
                             let size = [rgba.width() as usize, rgba.height() as usize];
@@ -307,32 +309,32 @@ impl Player {
                                 egui::TextureOptions::LINEAR,
                             ))
                         }
-                        Err(error) => Opened::Unsupported(format!("Image could not be read: {error}")),
+                        Err(error) => {
+                            Opened::Unsupported(format!("Image could not be read: {error}"))
+                        }
                     },
-                    "txt" | "md" | "json" | "csv" | "xml" | "log" => {
+                    Viewer::Text => {
                         Opened::Text(String::from_utf8_lossy(&package.plaintext).to_string())
                     }
-                    "pdf" => match pdf_texture(ctx, &package.plaintext, 0) {
+                    Viewer::Pdf => match pdf_texture(ctx, &package.plaintext, 0) {
                         Ok((texture, pages)) => Opened::Pdf {
                             bytes: package.plaintext.clone(),
                             page: 0,
                             pages,
                             texture,
                         },
-                        Err(code) => Opened::Unsupported(format!(
-                            "The PDF could not be opened ({code:?})."
-                        )),
+                        Err(code) => {
+                            Opened::Unsupported(format!("The PDF could not be opened ({code:?})."))
+                        }
                     },
-                    "mp4" | "mkv" | "avi" | "mov" | "webm" => {
+                    Viewer::Video => {
                         // The child window mpv draws into needs the player's own
                         // handle, which only a frame provides, so the bytes wait
                         // for the next frame.
                         self.pending_video = Some(package.plaintext);
                         Opened::Starting
                     }
-                    other => Opened::Unsupported(format!(
-                        "No viewer for .{other} files yet. The content stays in memory and is not written to disk."
-                    )),
+                    Viewer::Unsupported(message) => Opened::Unsupported(message),
                 });
                 self.enter_playing(ctx);
             }
@@ -551,13 +553,23 @@ impl Player {
 
         ui.add_space(10.0);
         // The teacher's message, scrollable: it carries the WhatsApp number a
-        // student needs when the password fails, and it can be long.
+        // student needs when the password fails, and it can be long. Its height
+        // is whatever the rows below it leave: the window is a fixed 540x420 and
+        // the interface font is scaled up, so a fixed height would push the
+        // buttons out of the window.
+        // The rows below take about 170 points at the dialog's own font size and
+        // more when the interface font is scaled up, so they are measured on the
+        // previous frame and the message box gets what is left, with room to
+        // spare for the spacing egui adds between widgets.
+        let rows = self.auth_rows_height.max(180.0);
+        let message_height = (ui.available_height() - rows - 40.0).clamp(96.0, 240.0);
         egui::Frame::group(ui.style()).inner_margin(10.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, false]).show(
-                ui,
-                |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(message_height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.set_min_height(200.0);
+                    ui.set_min_height(message_height - 4.0);
                     if prompt.is_empty() {
                         ui.label("Paste the playback password you were given.");
                     } else {
@@ -567,10 +579,9 @@ impl Player {
                             ui.label(for_display(line));
                         }
                     }
-                },
-            );
+                });
         });
-        ui.add_space(10.0);
+        let rows_top = ui.cursor().top();
 
         let total = ui.available_width();
         let gap = 8.0;
@@ -634,6 +645,7 @@ impl Player {
                 self.pending_unlock = true;
             }
         });
+        self.auth_rows_height = (ui.cursor().top() - rows_top).max(0.0);
     }
 
     /// The 48-pixel bar under the picture: play/pause, seek, counter, speed,
@@ -844,6 +856,66 @@ fn clock_file_path() -> PathBuf {
     PathBuf::from(base).join(obfstr::obfstr!("UDRM_Licenses")).join(obfstr::obfstr!("clock.state"))
 }
 
+/// Which viewer opens this content.
+#[derive(Debug, PartialEq, Eq)]
+enum Viewer {
+    Image,
+    Text,
+    Pdf,
+    Video,
+    Unsupported(String),
+}
+
+/// Decide the viewer from the stored extension, and from the bytes themselves
+/// when the extension says nothing useful.
+///
+/// The extension comes from the file name at protect time, so it can be empty
+/// or wrong (a file renamed before it was protected, a batch of mixed types).
+/// The bytes are always right, so they decide when the name does not.
+fn viewer_for(ext: &str, bytes: &[u8]) -> Viewer {
+    match ext.to_lowercase().as_str() {
+        "png" | "jpg" | "jpeg" | "bmp" | "webp" | "gif" => Viewer::Image,
+        "pdf" => Viewer::Pdf,
+        "txt" | "md" | "json" | "csv" | "xml" | "log" | "html" | "css" | "js" => Viewer::Text,
+        "mp4" | "mkv" | "avi" | "mov" | "webm" | "m4v" | "mpg" | "mpeg" => Viewer::Video,
+        other => {
+            if bytes.starts_with(b"%PDF") {
+                Viewer::Pdf
+            } else if is_image(bytes) {
+                Viewer::Image
+            } else if looks_like_text(bytes) {
+                Viewer::Text
+            } else {
+                Viewer::Unsupported(format!(
+                    "No viewer for .{other} files yet. The content stays in memory and is not written to disk."
+                ))
+            }
+        }
+    }
+}
+
+/// The magic numbers of the image formats the window can paint.
+fn is_image(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x89, b'P', b'N', b'G'])
+        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || bytes.starts_with(b"BM")
+        || bytes.starts_with(b"GIF8")
+        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
+}
+
+/// Whether the content is text a student can read, rather than a binary whose
+/// viewer is missing: valid UTF-8 with no control characters.
+fn looks_like_text(bytes: &[u8]) -> bool {
+    !bytes.is_empty()
+        && bytes.len() <= 8 * 1024 * 1024
+        && match std::str::from_utf8(bytes) {
+            Ok(text) => {
+                !text.chars().any(|c| c.is_control() && c != '\n' && c != '\r' && c != '\t')
+            }
+            Err(_) => false,
+        }
+}
+
 /// Seconds as m:ss, which is what a viewer reads off a video bar.
 fn clock(seconds: f64) -> String {
     let total = if seconds.is_finite() && seconds > 0.0 { seconds as u64 } else { 0 };
@@ -903,10 +975,14 @@ mod tests {
         let mut player = Player::broken(String::new(), String::from("HWID-TEST"));
         let screen =
             egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(AUTH_SIZE.x, AUTH_SIZE.y));
-        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
-        let _ = ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| player.activation_ui(ui));
-        });
+        // Three frames: the message box sizes itself from the rows below it, so
+        // the first frame measures and the next ones settle.
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| player.activation_ui(ui));
+            });
+        }
 
         for (index, rect) in player.auth_rects.iter().enumerate() {
             assert!(rect.width() > 0.0, "control {index} was never drawn");
@@ -928,6 +1004,23 @@ mod tests {
             player.auth_rects[1].max.x <= player.auth_rects[2].min.x + 0.5,
             "Ok and Cancel are not side by side"
         );
+    }
+
+    /// Every format the owner protects has to reach a viewer of its own, so a
+    /// wrong or empty extension falls back to what the bytes say.
+    #[test]
+    fn every_format_reaches_its_own_viewer() {
+        assert_eq!(viewer_for("mp4", b"\0\0\0 ftypisom"), Viewer::Video);
+        assert_eq!(viewer_for("MKV", b"\x1a\x45\xdf\xa3"), Viewer::Video);
+        assert_eq!(viewer_for("png", b"\x89PNG\r\n"), Viewer::Image);
+        assert_eq!(viewer_for("pdf", b"%PDF-1.4"), Viewer::Pdf);
+        assert_eq!(viewer_for("txt", b"hello"), Viewer::Text);
+        // The name says nothing useful; the bytes decide.
+        assert_eq!(viewer_for("", b"\x89PNG\r\n\x1a\n"), Viewer::Image);
+        assert_eq!(viewer_for("bin", b"%PDF-1.7 x"), Viewer::Pdf);
+        assert_eq!(viewer_for("", b"\xFF\xD8\xFF\xE0"), Viewer::Image);
+        assert_eq!(viewer_for("dat", b"plain readable notes"), Viewer::Text);
+        assert!(matches!(viewer_for("bin", &[0x00, 0x01, 0x02, 0xFF]), Viewer::Unsupported(_)));
     }
 
     #[test]
