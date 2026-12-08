@@ -589,7 +589,10 @@ impl Player {
         let machine_width = (total - LABEL_WIDTH - gap - gap - copy_width).max(120.0);
         let password_width = (total - LABEL_WIDTH - gap).max(120.0);
 
-        egui::Grid::new("am72-auth-grid").num_columns(3).spacing([gap, gap]).show(ui, |ui| {
+        // Two plain rows, not a Grid: a Grid sizes each column to its widest
+        // cell, so the longer password field made the Copy column push the row
+        // 64 points past the window edge.
+        ui.horizontal(|ui| {
             ui.add_sized(
                 [LABEL_WIDTH, 26.0],
                 egui::Label::new(egui::RichText::new("Machine ID:").strong()),
@@ -602,8 +605,9 @@ impl Player {
             if ui.add_sized([copy_width, 26.0], egui::Button::new("Copy")).clicked() {
                 copy_to_clipboard(&self.machine_tag);
             }
-            ui.end_row();
+        });
 
+        ui.horizontal(|ui| {
             ui.add_sized(
                 [LABEL_WIDTH, 26.0],
                 egui::Label::new(egui::RichText::new("Playback Password:").strong()),
@@ -617,7 +621,6 @@ impl Player {
             if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
                 self.pending_unlock = true;
             }
-            ui.end_row();
         });
 
         // Indented to start under the password field, as the reference does.
