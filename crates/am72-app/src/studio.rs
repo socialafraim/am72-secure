@@ -311,8 +311,11 @@ impl Studio {
             // Two fixed columns instead of one long row: the key section keeps a
             // width that leaves the two buttons whole inside the default window.
             let total = ui.available_width();
-            let buttons_width = 250.0;
-            let key_width = (total - buttons_width - 12.0).max(300.0);
+            // At 150% display scaling the default window is only ~520 points
+            // wide, so the split is proportional and the buttons never squeeze
+            // the key section out of the window.
+            let buttons_width = (total * 0.38).clamp(170.0, 260.0);
+            let key_width = (total - buttons_width - 12.0).max(220.0);
             ui.horizontal(|ui| {
                 ui.allocate_ui_with_layout(
                     egui::vec2(key_width, 130.0),
@@ -333,11 +336,11 @@ impl Studio {
                         );
                         ui.horizontal(|ui| {
                             let label = if self.show_password { "Hide" } else { "Show" };
-                            if ui.add_sized([70.0, 26.0], egui::Button::new(label)).clicked() {
+                            if ui.button(label).clicked() {
                                 self.show_password = !self.show_password;
                             }
                             if ui
-                                .add_sized([70.0, 26.0], egui::Button::new("Auto"))
+                                .button("Auto")
                                 .on_hover_text("Generate a strong random key")
                                 .clicked()
                             {
@@ -466,7 +469,7 @@ impl Studio {
             ui.label(
                 "Mint a code without re-encrypting anything, so a package made earlier can still get codes.",
             );
-            ui.label("Encryption Key (Master Password)");
+            ui.label("Encryption Key:");
             ui.horizontal(|ui| {
                 let buttons = 90.0;
                 ui.add_sized(
@@ -633,10 +636,11 @@ impl Studio {
     }
 }
 
-/// The document's English label with the Arabic the window already speaks beside
-/// it, shaped so the letters join the way they should.
-fn bilingual(english: &str, arabic: &str) -> String {
-    format!("{english}  ·  {}", am72_i18n::visual(arabic, am72_i18n::Direction::Rtl))
+/// One label, one language. The owner's rule: English and Arabic on the same line
+/// overflow the window and clip the controls on the right, so the window speaks
+/// English and a language toggle belongs in the top bar if he wants Arabic back.
+fn bilingual(english: &str, _arabic: &str) -> String {
+    english.to_string()
 }
 
 /// A fresh 32-character key from the system's random source: 190 bits of
@@ -824,26 +828,43 @@ mod tests {
 
     #[test]
     fn the_encrypt_tab_fits_the_default_window() {
-        // The default window is 780x700. Both big buttons have to be wholly
-        // inside it, or the owner sees Encrypt clipped off the right edge.
+        // The default window is 780x700, but a student can shrink it and a large
+        // system font makes every label wider, so the tab is laid out at both
+        // the default size and a narrow one. Nothing may leave the window at
+        // either: the owner saw "Sho" and a clipped Encrypt button.
         let ctx = egui::Context::default();
-        let mut studio = Studio::new();
-        studio.tab = Tab::Protect;
-        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(780.0, 700.0));
-        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
-        let _ = ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| studio.protect_ui(ui));
-        });
+        for width in [780.0_f32, 640.0] {
+            let mut studio = Studio::new();
+            studio.tab = Tab::Protect;
+            let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(width, 700.0));
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let mut content_right = 0.0_f32;
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    studio.protect_ui(ui);
+                    content_right = ui.min_rect().max.x;
+                });
+            });
 
-        for (index, rect) in studio.button_rects.iter().enumerate() {
-            assert!(rect.width() > 0.0, "button {index} was never drawn");
+            for (index, rect) in studio.button_rects.iter().enumerate() {
+                assert!(rect.width() > 0.0, "button {index} was never drawn at {width} wide");
+                assert!(
+                    rect.max.x <= screen.max.x + 0.5,
+                    "button {index} ends at {} but the window is {} wide",
+                    rect.max.x,
+                    screen.max.x
+                );
+                assert!(rect.min.x >= screen.min.x, "button {index} starts left of the window");
+                assert!(
+                    rect.width() >= rect.height(),
+                    "button {index} is squeezed to {} points, too narrow for its word",
+                    rect.width()
+                );
+            }
             assert!(
-                rect.max.x <= screen.max.x + 0.5,
-                "button {index} ends at {} but the window is {} wide",
-                rect.max.x,
-                screen.max.x
+                content_right <= screen.max.x + 0.5,
+                "the tab draws out to {content_right} in a {width}-wide window"
             );
-            assert!(rect.min.x >= screen.min.x, "button {index} starts left of the window");
         }
     }
 

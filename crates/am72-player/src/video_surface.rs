@@ -175,6 +175,34 @@ impl VideoSurface {
     pub fn set_paused(&self, paused: bool) -> Result<(), Am72Error> {
         self.engine.command(&["set", "pause", if paused { "yes" } else { "no" }])
     }
+
+    /// Where the picture is, in seconds.
+    pub fn position(&self) -> f64 {
+        self.engine.number("time-pos").unwrap_or(0.0)
+    }
+
+    /// How long the whole file is, in seconds. Zero until mpv has read it.
+    pub fn duration(&self) -> f64 {
+        self.engine.number("duration").unwrap_or(0.0)
+    }
+
+    /// Jump to a position, in seconds.
+    pub fn seek(&self, seconds: f64) -> Result<(), Am72Error> {
+        let at = format!("{seconds:.2}");
+        self.engine.command(&["seek", &at, "absolute"])
+    }
+
+    /// Volume from 0 to 100.
+    pub fn set_volume(&self, volume: f64) -> Result<(), Am72Error> {
+        let level = format!("{volume:.0}");
+        self.engine.command(&["set", "volume", &level])
+    }
+
+    /// Playback speed, 1.0 being normal.
+    pub fn set_speed(&self, speed: f64) -> Result<(), Am72Error> {
+        let rate = format!("{speed:.2}");
+        self.engine.command(&["set", "speed", &rate])
+    }
 }
 
 impl Drop for VideoSurface {

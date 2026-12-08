@@ -8,7 +8,7 @@
 
 #![allow(unsafe_code)]
 
-use std::ffi::{c_char, c_int, c_void, CString};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::Path;
 
 use am72_core::{Am72Error, Code};
@@ -22,6 +22,8 @@ struct Bindings {
     terminate: unsafe extern "C" fn(*mut c_void),
     set_option_string: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int,
     command: unsafe extern "C" fn(*mut c_void, *const *const c_char) -> c_int,
+    get_property_string: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char,
+    free: unsafe extern "C" fn(*mut c_void),
     render_context_create:
         unsafe extern "C" fn(*mut *mut c_void, *mut c_void, *mut MpvRenderParam) -> c_int,
     render_context_set_update_callback:
@@ -115,6 +117,14 @@ impl Engine {
                     b"mpv_command\0",
                 )
                 .map_err(|error| unavailable().with_detail(format!("symbol: {error}")))?;
+            let get_property_string = *library
+                .get::<unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char>(
+                    b"mpv_get_property_string\0",
+                )
+                .map_err(|error| unavailable().with_detail(format!("symbol: {error}")))?;
+            let free = *library
+                .get::<unsafe extern "C" fn(*mut c_void)>(b"mpv_free\0")
+                .map_err(|error| unavailable().with_detail(format!("symbol: {error}")))?;
             let render_context_create =
                 *library
                     .get::<unsafe extern "C" fn(
@@ -151,6 +161,8 @@ impl Engine {
                 terminate,
                 set_option_string,
                 command,
+                get_property_string,
+                free,
                 render_context_create,
                 render_context_set_update_callback,
                 render_context_render,
@@ -207,6 +219,29 @@ impl Engine {
                 .with_detail(format!("mpv_command {:?}: {status}", arguments.first())));
         }
         Ok(())
+    }
+
+    /// Read one property as text, for example `time-pos` or `duration`.
+    /// Nothing is returned when mpv has no value yet, which is normal before the
+    /// first frame arrives.
+    pub fn property(&self, name: &str) -> Option<String> {
+        let name = CString::new(name).ok()?;
+        // SAFETY: the handle is live; mpv returns a string it owns, which is
+        // copied out and then handed back with mpv_free.
+        unsafe {
+            let raw = (self.bindings.get_property_string)(self.handle, name.as_ptr());
+            if raw.is_null() {
+                return None;
+            }
+            let text = CStr::from_ptr(raw).to_string_lossy().to_string();
+            (self.bindings.free)(raw as *mut c_void);
+            Some(text)
+        }
+    }
+
+    /// Read one property as a number.
+    pub fn number(&self, name: &str) -> Option<f64> {
+        self.property(name).and_then(|text| text.trim().parse().ok())
     }
 
     /// Hand mpv an OpenGL context so it can draw frames into our framebuffer
