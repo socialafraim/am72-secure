@@ -417,7 +417,13 @@ impl Player {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Machine ID:").strong());
             let mut shown = self.machine_tag.clone();
-            ui.add(egui::TextEdit::singleline(&mut shown).desired_width(270.0).interactive(false));
+            // Widths follow the window instead of being fixed, so nothing can be
+            // pushed off the edge of the default 480-wide activation window.
+            ui.add(
+                egui::TextEdit::singleline(&mut shown)
+                    .desired_width(ui.available_width() - 60.0)
+                    .interactive(false),
+            );
             if ui.button("Copy").clicked() {
                 copy_to_clipboard(&self.machine_tag);
             }
@@ -429,7 +435,7 @@ impl Player {
             let response = ui.add(
                 egui::TextEdit::singleline(&mut self.code_input)
                     .hint_text("paste the password here")
-                    .desired_width(310.0),
+                    .desired_width(ui.available_width()),
             );
             if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
                 self.pending_unlock = true;

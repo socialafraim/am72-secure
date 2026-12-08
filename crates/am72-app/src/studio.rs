@@ -53,6 +53,9 @@ struct Studio {
     student: String,
     max_plays: String,
     batch_paths: Vec<PathBuf>,
+    /// Where the two big buttons landed on the last frame. The layout test reads
+    /// it to prove nothing sits outside the default window.
+    button_rects: [egui::Rect; 2],
     delete_originals: bool,
     show_password: bool,
     tab: Tab,
@@ -89,6 +92,7 @@ impl Studio {
             student: String::new(),
             max_plays: String::new(),
             batch_paths: Vec::new(),
+            button_rects: [egui::Rect::NOTHING; 2],
             delete_originals: false,
             show_password: false,
             tab: Tab::Protect,
@@ -304,47 +308,62 @@ impl Studio {
             }
 
             ui.add_space(6.0);
+            // Two fixed columns instead of one long row: the key section keeps a
+            // width that leaves the two buttons whole inside the default window.
+            let total = ui.available_width();
+            let buttons_width = 250.0;
+            let key_width = (total - buttons_width - 12.0).max(300.0);
             ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        egui::RichText::new(bilingual("Set the encryption key", "حدد مفتاح التشفير"))
+                ui.allocate_ui_with_layout(
+                    egui::vec2(key_width, 130.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.label(
+                            egui::RichText::new(bilingual(
+                                "Set the encryption key",
+                                "حدد مفتاح التشفير",
+                            ))
                             .strong(),
-                    );
-                    ui.horizontal(|ui| {
+                        );
                         ui.label("Encryption Key:");
-                        let buttons = 130.0;
                         ui.add_sized(
-                            [ui.available_width() - buttons, 26.0],
+                            [ui.available_width(), 26.0],
                             egui::TextEdit::singleline(&mut self.master_password)
                                 .password(!self.show_password),
                         );
-                        let label = if self.show_password { "Hide" } else { "Show" };
-                        if ui.button(label).clicked() {
-                            self.show_password = !self.show_password;
-                        }
-                        if ui.button("Auto").on_hover_text("Generate a strong random key").clicked()
-                        {
-                            self.master_password = random_key();
-                            self.show_password = true;
-                            self.code_key.clear();
-                            self.ok("New encryption key generated. Save it: without it the files cannot be opened.");
-                        }
-                    });
-                    ui.checkbox(
-                        &mut self.delete_originals,
-                        bilingual("Delete the original file", "حذف الملف الأصلي"),
-                    );
-                });
-                ui.vertical(|ui| {
-                    ui.add_space(18.0);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_sized(
-                                [160.0, 34.0],
-                                egui::Button::new(bilingual("Choose Files...", "اختيار الملفات")),
-                            )
-                            .clicked()
-                        {
+                        ui.horizontal(|ui| {
+                            let label = if self.show_password { "Hide" } else { "Show" };
+                            if ui.add_sized([70.0, 26.0], egui::Button::new(label)).clicked() {
+                                self.show_password = !self.show_password;
+                            }
+                            if ui
+                                .add_sized([70.0, 26.0], egui::Button::new("Auto"))
+                                .on_hover_text("Generate a strong random key")
+                                .clicked()
+                            {
+                                self.master_password = random_key();
+                                self.show_password = true;
+                                self.code_key.clear();
+                                self.ok("New encryption key generated. Save it: without it the files cannot be opened.");
+                            }
+                        });
+                        ui.checkbox(
+                            &mut self.delete_originals,
+                            bilingual("Delete the original file", "حذف الملف الأصلي"),
+                        );
+                    },
+                );
+                ui.add_space(8.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(buttons_width, 130.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        let choose = ui.add_sized(
+                            [buttons_width, 40.0],
+                            egui::Button::new(bilingual("Choose Files...", "اختيار الملفات")),
+                        );
+                        self.button_rects[0] = choose.rect;
+                        if choose.clicked() {
                             if let Some(paths) = rfd::FileDialog::new().pick_files() {
                                 self.content_path.clear();
                                 for path in paths {
@@ -354,17 +373,19 @@ impl Studio {
                                 }
                             }
                         }
-                        if ui
-                            .add_sized(
-                                [130.0, 34.0],
-                                egui::Button::new(bilingual("Encrypt", "تشفير")),
-                            )
-                            .clicked()
-                        {
+                        ui.add_space(8.0);
+                        let encrypt = ui.add_sized(
+                            [buttons_width, 40.0],
+                            egui::Button::new(
+                                egui::RichText::new(bilingual("Encrypt", "تشفير")).size(16.0),
+                            ),
+                        );
+                        self.button_rects[1] = encrypt.rect;
+                        if encrypt.clicked() {
                             self.encrypt_everything();
                         }
-                    });
-                });
+                    },
+                );
             });
 
             ui.add_space(6.0);
@@ -528,7 +549,7 @@ impl Studio {
                     self.restore_path = path.to_string_lossy().to_string();
                 }
             }
-            ui.label("Master password");
+            ui.label("Encryption Key:");
             ui.add_sized(
                 [ui.available_width(), 26.0],
                 egui::TextEdit::singleline(&mut self.restore_password)
@@ -800,6 +821,31 @@ mod tests {
 
     use super::*;
     use am72_packager::open_package;
+
+    #[test]
+    fn the_encrypt_tab_fits_the_default_window() {
+        // The default window is 780x700. Both big buttons have to be wholly
+        // inside it, or the owner sees Encrypt clipped off the right edge.
+        let ctx = egui::Context::default();
+        let mut studio = Studio::new();
+        studio.tab = Tab::Protect;
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(780.0, 700.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| studio.protect_ui(ui));
+        });
+
+        for (index, rect) in studio.button_rects.iter().enumerate() {
+            assert!(rect.width() > 0.0, "button {index} was never drawn");
+            assert!(
+                rect.max.x <= screen.max.x + 0.5,
+                "button {index} ends at {} but the window is {} wide",
+                rect.max.x,
+                screen.max.x
+            );
+            assert!(rect.min.x >= screen.min.x, "button {index} starts left of the window");
+        }
+    }
 
     #[test]
     fn the_default_output_sits_next_to_the_content() {
